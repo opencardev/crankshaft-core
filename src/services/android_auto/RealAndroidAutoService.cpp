@@ -4110,6 +4110,7 @@ void RealAndroidAutoService::cleanupChannels() {
   m_telephonyAudioEventHandler.reset();
   m_controlEventHandler.reset();
   m_inputEventHandler.reset();
+  m_sensorEventHandler.reset();
   m_microphoneEventHandler.reset();
   m_bluetoothEventHandler.reset();
   m_wifiProjectionEventHandler.reset();
@@ -4540,6 +4541,9 @@ bool RealAndroidAutoService::disconnect() {
 
   m_device.connected = false;
   stopControlPingLoop();
+  // Drop the old channels, otherwise the next connection reuses the
+  // stale control handler and never sends its version request.
+  cleanupChannels();
   resetProjectionStatus(QStringLiteral("disconnect"));
   transitionToState(ConnectionState::DISCONNECTED);
   emit disconnected();
