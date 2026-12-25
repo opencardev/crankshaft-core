@@ -4,6 +4,7 @@ add_executable(crankshaft-core-tests
     test_main.cpp
     test_audio_router.cpp
     test_audio_math.cpp
+    test_touch_geometry.cpp
     test_audio_outputs.cpp
     test_bluetooth_pairing_prompts.cpp
     test_aasdk_error_classification.cpp
