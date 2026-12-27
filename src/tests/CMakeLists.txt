@@ -12,6 +12,14 @@ add_executable(crankshaft-core-tests
     test_websocket_audio_pairing.cpp
     test_bluetooth_pairing_agent.cpp
     test_bluetooth_request_tracker.cpp
+    test_elm327_link.cpp
+    test_tcp_transport.cpp
+    test_uart_transport.cpp
+    test_obd_mode01.cpp
+    test_obd_service.cpp
+    test_obd_profile.cpp
+    test_obd_dtc.cpp
+    test_ble_transport.cpp
 )
 
 target_include_directories(crankshaft-core-tests PRIVATE

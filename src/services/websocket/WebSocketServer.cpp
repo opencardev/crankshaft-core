@@ -37,6 +37,7 @@
 #include "../config/ConfigService.h"
 #include "../eventbus/EventBus.h"
 #include "../logging/Logger.h"
+#include "../obd/ObdService.h"
 #include "../service_manager/ServiceManager.h"
 #include "../../hal/wireless/BluetoothManager.h"
 #include "../../hal/wireless/BluetoothPairingPrompts.h"
@@ -136,6 +137,15 @@ WebSocketServer::WebSocketServer(quint16 port, QObject* parent)
       m_serviceManager(nullptr),
       m_secureModeEnabled(false) {
   Logger::instance().info(QString("Initializing WebSocket server on port %1...").arg(port));
+
+  // OBD readings are published on the EventBus. Relay the obd/ topics to clients, so a client
+  // sees them as it sees other events.
+  connect(&EventBus::instance(), &EventBus::messagePublished, this,
+          [this](const QString& topic, const QVariantMap& payload) {
+            if (topic.startsWith(QStringLiteral("obd/"))) {
+              broadcastEvent(topic, payload);
+            }
+          });
 
   m_renegotiationCooldownMs = qBound(
     1000,
@@ -522,7 +532,33 @@ QVariantList bluetoothDeviceList(BluetoothManager& manager) {
 
 }  // namespace
 
+void WebSocketServer::setObdService(ObdService* obdService) {
+  m_obdService = obdService;
+}
+
+// Starts a trouble-code read. The result arrives later as obd/dtc/result from the service. A
+// request that cannot run is answered at once, in the same result shape.
+void WebSocketServer::handleDtcRequest(const QVariantMap& payload) {
+  const QString kindName = payload.value(QStringLiteral("kind")).toString();
+  DtcKind kind = DtcKind::Stored;
+  if (!parseDtcKind(kindName, &kind)) {
+    broadcastEvent(QStringLiteral("obd/dtc/result"),
+                   obdDtcResultPayload(kindName, {}, QStringLiteral("invalid_kind")));
+  } else if (!m_obdService) {
+    broadcastEvent(QStringLiteral("obd/dtc/result"),
+                   obdDtcResultPayload(kindName, {}, QStringLiteral("obd_disabled")));
+  } else if (!m_obdService->requestDtcs(kind)) {
+    broadcastEvent(QStringLiteral("obd/dtc/result"),
+                   obdDtcResultPayload(kindName, {}, QStringLiteral("obd_not_running")));
+  }
+}
+
 void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& payload) {
+  if (topic == QStringLiteral("obd/dtc/request")) {
+    handleDtcRequest(payload);
+    return;
+  }
+
   if (topic.startsWith(QStringLiteral("android-auto/")) && m_serviceManager) {
     AndroidAutoService* aaService = m_serviceManager->getAndroidAutoService();
     if (aaService) {

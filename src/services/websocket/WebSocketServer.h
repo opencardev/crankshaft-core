@@ -39,6 +39,7 @@
 // Forward declarations
 class BluetoothManager;
 class ServiceManager;
+class ObdService;
 
 /**
  * @brief WebSocket server for real-time event communication
@@ -306,6 +307,11 @@ class WebSocketServer : public QObject {
   void setServiceManager(ServiceManager* serviceManager);
 
   /**
+   * @brief Inject the OBD service that answers obd/dtc/request, or nullptr when OBD is off
+   */
+  void setObdService(ObdService* obdService);
+
+  /**
    * @brief Connect to all service signals for event forwarding
    * @note Call after all services are started and serviceManager is set
    */
@@ -367,6 +373,7 @@ class WebSocketServer : public QObject {
   // Message handlers
   /// Handle topic subscription request from client
   void handleSubscribe(QWebSocket* client, const QString& topic);
+  void handleDtcRequest(const QVariantMap& payload);
   /// Handle topic unsubscription request from client
   void handleUnsubscribe(QWebSocket* client, const QString& topic);
   /// Handle event publication from internal service
@@ -429,6 +436,7 @@ class WebSocketServer : public QObject {
   QMap<QWebSocket*, int> m_clientProtocolVersion;
   QMap<QWebSocket*, QSet<QString>> m_clientCapabilities;
   ServiceManager* m_serviceManager;
+  ObdService* m_obdService = nullptr;
   bool m_secureModeEnabled;
   QString m_certificatePath;
   QString m_keyPath;

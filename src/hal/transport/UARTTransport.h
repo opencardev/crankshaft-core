@@ -34,6 +34,10 @@
  *   - "parity": Parity ("none", "even", "odd")
  *   - "stopBits": Stop bits (1, 2)
  *   - "flowControl": Flow control ("none", "hardware", "software")
+ *   - "port" may change only while the port is closed.
+ *
+ * Implemented with POSIX termios (Linux, the Pi target). The port is opened non-blocking,
+ * and writes and waits use poll(). An unsupported value is refused and not stored.
  */
 class UARTTransport : public Transport {
   Q_OBJECT
@@ -56,6 +60,7 @@ class UARTTransport : public Transport {
   QByteArray read(qint64 maxSize = 0) override;
   qint64 bytesAvailable() const override;
   void flush() override;
+  bool waitForData(int timeoutMs) override;
 
   bool configure(const QString& key, const QVariant& value) override;
   QVariant getConfiguration(const QString& key) const override;
@@ -68,10 +73,16 @@ class UARTTransport : public Transport {
   auto setFlowControl(const QString& flowControl) -> bool;
 
  private:
+  // Stores a setting and, if the port is open, applies it. Restores the old value on failure.
+  bool store(const QString& key, const QVariant& value);
+  // Applies the stored settings to the open port with termios.
+  bool applyTermios();
+  void releaseDevice();
+  void setState(TransportState state);
+  bool fail(const QString& reason);
+
   QString m_portName;
   TransportState m_state;
   QVariantMap m_config;
-
-  // Platform-specific serial port handle would go here
-  // void* m_serialHandle;
+  int m_fd = -1;
 };
