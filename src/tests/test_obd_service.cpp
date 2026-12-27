@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -39,6 +40,35 @@ namespace {
 
 constexpr int kPollIntervalMs = 20;
 constexpr int kWaitMs = 3000;
+
+// A scripted adapter whose link drops: the first failWrites writes fail and close the port,
+// as a pulled cable would. Opens are counted in a shared counter, because the service owns
+// the transport and the test needs to read the count after the service has run.
+class DroppingAdapter : public ScriptedTransport {
+ public:
+  using OpenCount = std::shared_ptr<std::atomic<int>>;
+
+  DroppingAdapter(int failWrites, const QStringList& replies, OpenCount opens)
+      : ScriptedTransport(replies), m_failWrites(failWrites), m_opens(std::move(opens)) {}
+
+  qint64 write(const QByteArray& data) override {
+    if (m_failWrites > 0) {
+      --m_failWrites;
+      close();
+      return -1;
+    }
+    return ScriptedTransport::write(data);
+  }
+
+  bool open() override {
+    ++*m_opens;
+    return ScriptedTransport::open();
+  }
+
+ private:
+  int m_failWrites;
+  DroppingAdapter::OpenCount m_opens;
+};
 
 // Collects everything a service publishes. The worker thread calls the publisher, so every
 // access is locked.
@@ -73,6 +103,13 @@ class Captured {
     });
   }
 
+  bool hasStateNamed(const QString& state) const {
+    const QList<QVariantMap> all = states();
+    return std::any_of(all.begin(), all.end(), [&](const QVariantMap& payload) {
+      return payload.value(QStringLiteral("state")).toString() == state;
+    });
+  }
+
   bool hasReading(const QString& name) const {
     const QList<QVariantMap> all = readings();
     return std::any_of(all.begin(), all.end(), [&](const QVariantMap& payload) {
@@ -104,6 +141,13 @@ QVariantMap readingNamed(const QList<QVariantMap>& readings, const QString& name
   return found == readings.end() ? QVariantMap() : *found;
 }
 
+ObdServiceOptions testOptions() {
+  ObdServiceOptions options;
+  options.pollIntervalMs = kPollIntervalMs;
+  options.init.timeoutMs = 100;
+  return options;
+}
+
 }  // namespace
 
 TEST(ObdServiceTest, PublishesStateAndReadingsWhileRunning) {
@@ -112,7 +156,7 @@ TEST(ObdServiceTest, PublishesStateAndReadingsWhileRunning) {
   FakeAdapter adapter(terminal.masterFd(), carAdapterReplies());
   Captured captured;
 
-  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), kPollIntervalMs,
+  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), testOptions(),
                      captured.publisher());
   ASSERT_TRUE(service.start());
   ASSERT_TRUE(waitUntil(
@@ -150,7 +194,7 @@ TEST(ObdServiceTest, AnAdapterThatDoesNotInitialiseIsAnErrorState) {
   FakeAdapter adapter(terminal.masterFd(), {});  // Every command gets "?"
   Captured captured;
 
-  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), kPollIntervalMs,
+  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), testOptions(),
                      captured.publisher());
   ASSERT_TRUE(service.start());
   ASSERT_TRUE(waitUntil(
@@ -167,11 +211,98 @@ TEST(ObdServiceTest, AnAdapterThatDoesNotInitialiseIsAnErrorState) {
 TEST(ObdServiceTest, AMissingPortFailsToStartWithAnErrorState) {
   Captured captured;
   ObdService service(std::make_unique<UARTTransport>(QStringLiteral("/dev/crankshaft-no-such-port")),
-                     kPollIntervalMs, captured.publisher());
+                     testOptions(), captured.publisher());
 
   EXPECT_FALSE(service.start());
   EXPECT_TRUE(captured.hasState(QStringLiteral("error"), QStringLiteral("transport_open_failed")));
   EXPECT_TRUE(captured.readings().isEmpty());
+}
+
+TEST(ObdServiceTest, ALostLinkReconnectsAndReadingsResume) {
+  // The first write (ATZ) drops the link. The replies then cover one reconnect: five setup
+  // commands and a speed reading.
+  auto opens = std::make_shared<std::atomic<int>>(0);
+  Captured captured;
+  ObdServiceOptions options = testOptions();
+  options.reconnectBackoffMs = 1;
+  ObdService service(std::make_unique<DroppingAdapter>(
+                         1,
+                         QStringList{QStringLiteral("ELM327 v2.3\r\r>"), QStringLiteral("OK\r\r>"),
+                                     QStringLiteral("OK\r\r>"), QStringLiteral("OK\r\r>"),
+                                     QStringLiteral("OK\r\r>"), QStringLiteral("410D3C\r\r>")},
+                         opens),
+                     options, captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(waitUntil([&captured] { return captured.hasReading(QStringLiteral("vehicle_speed")); },
+                        kWaitMs));
+  service.stop();
+
+  EXPECT_TRUE(captured.hasStateNamed(QStringLiteral("reconnecting")));
+  EXPECT_EQ(opens->load(), 2);  // The start, then one reconnect
+  EXPECT_FALSE(captured.hasState(QStringLiteral("error"), QStringLiteral("reconnect_exhausted")));
+}
+
+TEST(ObdServiceTest, ReconnectStopsAfterTheConfiguredAttempts) {
+  auto opens = std::make_shared<std::atomic<int>>(0);
+  Captured captured;
+  ObdServiceOptions options = testOptions();
+  options.reconnectMaxAttempts = 3;
+  options.reconnectBackoffMs = 1;
+  ObdService service(std::make_unique<DroppingAdapter>(1000, QStringList(), opens), options,
+                     captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(waitUntil(
+      [&captured] {
+        return captured.hasState(QStringLiteral("error"), QStringLiteral("reconnect_exhausted"));
+      },
+      kWaitMs));
+  service.stop();
+
+  EXPECT_EQ(opens->load(), 1 + 3);  // The start, then three attempts
+  EXPECT_TRUE(captured.readings().isEmpty());
+}
+
+TEST(ObdServiceTest, ZeroReconnectAttemptsMakesALostLinkTerminal) {
+  auto opens = std::make_shared<std::atomic<int>>(0);
+  Captured captured;
+  ObdServiceOptions options = testOptions();
+  options.reconnectMaxAttempts = 0;
+  ObdService service(std::make_unique<DroppingAdapter>(1000, QStringList(), opens), options,
+                     captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(waitUntil(
+      [&captured] {
+        return captured.hasState(QStringLiteral("error"), QStringLiteral("reconnect_exhausted"));
+      },
+      kWaitMs));
+  service.stop();
+
+  EXPECT_EQ(opens->load(), 1);
+}
+
+TEST(ObdServiceTest, ReadingsAreStaleOnceTheLastGoodOneIsOld) {
+  // One good speed reading, then the adapter goes quiet.
+  auto opens = std::make_shared<std::atomic<int>>(0);
+  Captured captured;
+  ObdServiceOptions options = testOptions();
+  options.staleAfterMs = 100;
+  ObdService service(std::make_unique<DroppingAdapter>(
+                         0,
+                         QStringList{QStringLiteral("ELM327 v2.3\r\r>"), QStringLiteral("OK\r\r>"),
+                                     QStringLiteral("OK\r\r>"), QStringLiteral("OK\r\r>"),
+                                     QStringLiteral("OK\r\r>"), QStringLiteral("410D3C\r\r>")},
+                         opens),
+                     options, captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(waitUntil(
+      [&captured] {
+        return captured.hasState(QStringLiteral("stale"), QStringLiteral("no_fresh_reading"));
+      },
+      kWaitMs));
+  service.stop();
+
+  // Only the one good reading was published. Nothing older is presented as current.
+  EXPECT_EQ(captured.readings().size(), 1);
 }
 
 TEST(ObdServiceConfigTest, DisabledByDefault) {
@@ -179,12 +310,28 @@ TEST(ObdServiceConfigTest, DisabledByDefault) {
   EXPECT_EQ(startObdServiceFromConfig().get(), nullptr);
 }
 
-TEST(ObdServiceConfigTest, AnUnsupportedAdapterOrTransportIsRefused) {
+TEST(ObdServiceConfigTest, EnabledWithoutAProfileIsRefused) {
   ConfigService& config = ConfigService::instance();
   config.set(QStringLiteral("core.obd.enabled"), true);
+  config.set(QStringLiteral("core.obd.profile"), QStringLiteral("none"));
+  config.set(QStringLiteral("core.obd.adapter"), QStringLiteral("elm327"));
+  config.set(QStringLiteral("core.obd.transport"), QStringLiteral("usb"));
+  config.set(QStringLiteral("core.obd.device"), QStringLiteral("/dev/ttyUSB0"));
+  EXPECT_EQ(startObdServiceFromConfig().get(), nullptr);
+
+  config.set(QStringLiteral("core.obd.profile"), QStringLiteral("no-such-profile"));
+  EXPECT_EQ(startObdServiceFromConfig().get(), nullptr);
+
+  config.set(QStringLiteral("core.obd.enabled"), false);
+}
+
+TEST(ObdServiceConfigTest, AnAdapterOrTransportThatDisagreesWithTheProfileIsRefused) {
+  ConfigService& config = ConfigService::instance();
+  config.set(QStringLiteral("core.obd.enabled"), true);
+  config.set(QStringLiteral("core.obd.profile"), QStringLiteral("generic-elm327"));
   config.set(QStringLiteral("core.obd.device"), QStringLiteral("/dev/ttyUSB0"));
 
-  config.set(QStringLiteral("core.obd.adapter"), QStringLiteral("opendiag"));
+  config.set(QStringLiteral("core.obd.adapter"), QStringLiteral("slcan"));
   config.set(QStringLiteral("core.obd.transport"), QStringLiteral("usb"));
   EXPECT_EQ(startObdServiceFromConfig().get(), nullptr);
 
@@ -202,6 +349,7 @@ TEST(ObdServiceConfigTest, AnElm327OverUsbStartsFromConfig) {
 
   ConfigService& config = ConfigService::instance();
   config.set(QStringLiteral("core.obd.enabled"), true);
+  config.set(QStringLiteral("core.obd.profile"), QStringLiteral("generic-elm327"));
   config.set(QStringLiteral("core.obd.adapter"), QStringLiteral("elm327"));
   config.set(QStringLiteral("core.obd.transport"), QStringLiteral("usb"));
   config.set(QStringLiteral("core.obd.device"), terminal.slavePath());

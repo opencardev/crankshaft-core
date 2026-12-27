@@ -116,6 +116,7 @@ set(CORE_SOURCES
   services/extensions/ExtensionManager.cpp
   services/diagnostics/DiagnosticsEndpoint.cpp
   services/obd/ObdService.cpp
+  services/obd/ObdProfile.cpp
 
   # Transport Layer
   hal/transport/Transport.cpp

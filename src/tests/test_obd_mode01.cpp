@@ -149,7 +149,7 @@ TEST(ObdPidReaderTest, InitialiseSendsTheSetupInOrder) {
   Elm327Link link(&transport);
   ObdPidReader reader(link);
 
-  EXPECT_TRUE(reader.initialise());
+  EXPECT_TRUE(reader.initialise().ok);
 
   const QList<QByteArray> sent = transport.written();
   ASSERT_EQ(sent.size(), 5);
@@ -165,8 +165,42 @@ TEST(ObdPidReaderTest, InitialiseStopsAtTheFirstFailedCommand) {
   Elm327Link link(&transport);
   ObdPidReader reader(link);
 
-  EXPECT_FALSE(reader.initialise());
+  const ObdCommandStatus status = reader.initialise();
+  EXPECT_FALSE(status.ok);
+  EXPECT_FALSE(status.linkLost);
+  EXPECT_EQ(status.reason, QStringLiteral("?"));
   EXPECT_EQ(transport.written().size(), 2);
+}
+
+TEST(ObdPidReaderTest, InitialiseUsesTheProfileEchoAndLinefeeds) {
+  ScriptedTransport transport({QStringLiteral("ELM327 v2.3\r\r>"), QStringLiteral("OK\r\r>"),
+                               QStringLiteral("OK\r\r>"), QStringLiteral("OK\r\r>"),
+                               QStringLiteral("OK\r\r>")});
+  Elm327Link link(&transport);
+  ObdInitOptions init;
+  init.echo = true;
+  init.linefeeds = true;
+  ObdPidReader reader(link, init);
+
+  EXPECT_TRUE(reader.initialise().ok);
+
+  const QList<QByteArray> sent = transport.written();
+  ASSERT_EQ(sent.size(), 5);
+  EXPECT_EQ(sent[1], QByteArrayLiteral("ATE1\r"));
+  EXPECT_EQ(sent[2], QByteArrayLiteral("ATL1\r"));
+}
+
+TEST(ObdPidReaderTest, ALostLinkIsReportedAsLinkLoss) {
+  ScriptedTransport transport({QStringLiteral("ELM327 v2.3\r\r>")});
+  Elm327Link link(&transport);
+  ObdPidReader reader(link);
+  transport.close();
+
+  const ObdCommandStatus status = reader.initialise();
+
+  EXPECT_FALSE(status.ok);
+  EXPECT_TRUE(status.linkLost);
+  EXPECT_EQ(status.reason, QStringLiteral("transport_closed"));
 }
 
 // End to end, through the real serial transport on a pseudo-terminal
@@ -181,7 +215,7 @@ TEST(ObdPidReaderEndToEndTest, ReadsSpeedAndVoltageThroughAPort) {
   Elm327Link link(&transport);
   ObdPidReader reader(link);
 
-  ASSERT_TRUE(reader.initialise());
+  ASSERT_TRUE(reader.initialise().ok);
 
   const ObdPidValue speed = reader.read(kPidVehicleSpeed);
   EXPECT_TRUE(speed.ok) << speed.reason.toStdString();

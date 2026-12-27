@@ -17,6 +17,7 @@ add_executable(crankshaft-core-tests
     test_uart_transport.cpp
     test_obd_mode01.cpp
     test_obd_service.cpp
+    test_obd_profile.cpp
 )
 
 target_include_directories(crankshaft-core-tests PRIVATE

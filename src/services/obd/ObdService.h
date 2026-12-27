@@ -34,12 +34,24 @@
 class Transport;
 
 /**
+ * @brief Timing and setup for one OBD service
+ */
+struct ObdServiceOptions {
+  int pollIntervalMs = 1000;
+  int staleAfterMs = 5000;        // No good reading for this long: obd/state becomes "stale"
+  int reconnectMaxAttempts = 5;   // 0 means no reconnect: a lost link is a terminal error
+  int reconnectBackoffMs = 500;   // Doubles on each attempt, capped at kMaxBackoffMs
+  ObdInitOptions init;
+};
+
+/**
  * @brief Publishes OBD readings from an ELM327 adapter (ADR-0007, first spike)
  *
  * The service owns its transport and runs the poll loop on a worker thread, because one
  * exchange can block for up to the command timeout. It publishes two topics:
- *   - obd/state: "connecting", "connected", "error" or "stopped", with a reason code on error
- *   - obd/pid:   one reading per successful PID read
+ *   - obd/state: "connecting", "connected", "reconnecting", "stale", "error" or "stopped",
+ *     with a reason code
+ *   - obd/pid:   one reading per successful PID read, with its timestamp
  *
  * All adapter writes go through Elm327Link, so only allowlisted commands reach the wire.
  */
@@ -49,10 +61,10 @@ class ObdService {
 
   /**
    * @param transport Transport to the adapter. The service takes ownership.
-   * @param pollIntervalMs Pause between poll rounds, in milliseconds.
+   * @param options Poll, stale and reconnect timing, and the adapter setup.
    * @param publish Receives every topic. Called from the worker thread.
    */
-  ObdService(std::unique_ptr<Transport> transport, int pollIntervalMs, Publisher publish);
+  ObdService(std::unique_ptr<Transport> transport, ObdServiceOptions options, Publisher publish);
   ~ObdService();
 
   ObdService(const ObdService&) = delete;
@@ -71,13 +83,16 @@ class ObdService {
 
  private:
   void run();
+  bool bringUp();
+  bool reconnect(const QString& reason);
+  bool waitFor(int delayMs);
   void publishState(const QString& state, const QString& reason);
   void publishReading(const ObdPidInfo& info, double value);
 
   std::unique_ptr<Transport> m_transport;
   std::unique_ptr<Elm327Link> m_link;
   std::unique_ptr<ObdPidReader> m_reader;
-  int m_pollIntervalMs;
+  ObdServiceOptions m_options;
   Publisher m_publish;
 
   std::thread m_thread;
@@ -85,7 +100,8 @@ class ObdService {
   std::condition_variable m_wake;
   bool m_stopRequested = false;
 
-  // Last state published, so obd/state is sent only when it changes.
+  // Last state published, so obd/state is sent only when it changes. Written by the worker
+  // thread, and by stop() after the worker has been joined.
   QString m_lastState;
   QString m_lastReason;
   qint64 m_lastGoodMs = 0;
@@ -94,8 +110,9 @@ class ObdService {
 /**
  * @brief Builds and starts the OBD service from core.obd.* configuration
  *
- * Returns nullptr when core.obd.enabled is off. A configuration this spike does not support
- * (anything but adapter "elm327" over transport "usb") is refused with a reason code, and
- * nullptr is returned.
+ * Returns nullptr when core.obd.enabled is off, or when the configuration is refused. Each
+ * refusal is logged with a reason code: the profile must be selectable, its family must match
+ * core.obd.adapter, its transports must include core.obd.transport, and the transport must be
+ * one this build implements (usb).
  */
 std::unique_ptr<ObdService> startObdServiceFromConfig();

@@ -50,12 +50,31 @@ const ObdPidInfo* obdPidInfo(quint8 pid);
 QList<quint8> obdSpikePids();
 
 /**
+ * @brief Adapter setup from the adapter profile's init block
+ */
+struct ObdInitOptions {
+  bool echo = false;      // ATE1 when true, ATE0 otherwise
+  bool linefeeds = false;  // ATL1 when true, ATL0 otherwise
+  int timeoutMs = 1000;    // Timeout for each PID request
+};
+
+/**
+ * @brief Outcome of one step: a setup sequence or one command
+ */
+struct ObdCommandStatus {
+  bool ok = false;
+  bool linkLost = false;  // The transport closed or a write failed. Worth a reconnect.
+  QString reason;         // Reason code, or the adapter's error text. Empty when ok.
+};
+
+/**
  * @brief One decoded PID value, or the reason it could not be read
  */
 struct ObdPidValue {
   bool ok = false;
   double value = 0.0;
   QString reason;  // Reason code, or the adapter's error text. Empty when ok.
+  bool linkLost = false;
 };
 
 /**
@@ -75,13 +94,13 @@ ObdPidValue decodeMode01Reply(quint8 pid, const QString& line);
  */
 class ObdPidReader {
  public:
-  explicit ObdPidReader(Elm327Link& link);
+  explicit ObdPidReader(Elm327Link& link, ObdInitOptions init = {});
 
   /**
-   * @brief Sends the setup sequence: ATZ, ATE0, ATL0, ATS0, ATH0
-   * @return false on the first command that does not get an OK-style reply
+   * @brief Sends the setup sequence: ATZ, ATE, ATL, ATS0, ATH0
+   * @return The first failure, or ok. Stops at the first command that fails.
    */
-  bool initialise();
+  ObdCommandStatus initialise();
 
   /**
    * @brief Requests one PID and decodes the reply
@@ -90,4 +109,5 @@ class ObdPidReader {
 
  private:
   Elm327Link& m_link;
+  ObdInitOptions m_init;
 };

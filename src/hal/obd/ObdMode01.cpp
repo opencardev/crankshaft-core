@@ -30,7 +30,6 @@ namespace {
 
 constexpr quint8 kMode01Reply = 0x41;
 constexpr int kResetTimeoutMs = 2000;
-constexpr int kCommandTimeoutMs = 1000;
 
 const ObdPidInfo kSpecs[] = {
     {kPidVehicleSpeed, QStringLiteral("vehicle_speed"), QStringLiteral("km/h"), 1},
@@ -94,20 +93,24 @@ ObdPidValue decodeMode01Reply(quint8 pid, const QString& line) {
   return {true, static_cast<double>(a), QString()};
 }
 
-ObdPidReader::ObdPidReader(Elm327Link& link) : m_link(link) {}
+ObdPidReader::ObdPidReader(Elm327Link& link, ObdInitOptions init) : m_link(link), m_init(init) {}
 
-bool ObdPidReader::initialise() {
+ObdCommandStatus ObdPidReader::initialise() {
   const QStringList setup = {
-      QStringLiteral("ATZ"),  QStringLiteral("ATE0"), QStringLiteral("ATL0"),
-      QStringLiteral("ATS0"), QStringLiteral("ATH0"),
+      QStringLiteral("ATZ"),
+      m_init.echo ? QStringLiteral("ATE1") : QStringLiteral("ATE0"),
+      m_init.linefeeds ? QStringLiteral("ATL1") : QStringLiteral("ATL0"),
+      QStringLiteral("ATS0"),
+      QStringLiteral("ATH0"),
   };
   for (const QString& command : setup) {
-    const int timeout = command == QLatin1String("ATZ") ? kResetTimeoutMs : kCommandTimeoutMs;
-    if (m_link.exchange(command, timeout).status != ElmStatus::Ok) {
-      return false;
+    const int timeout = command == QLatin1String("ATZ") ? kResetTimeoutMs : m_init.timeoutMs;
+    const ElmReply reply = m_link.exchange(command, timeout);
+    if (reply.status != ElmStatus::Ok) {
+      return {false, reply.status == ElmStatus::TransportError, reply.reason};
     }
   }
-  return true;
+  return {true, false, QString()};
 }
 
 ObdPidValue ObdPidReader::read(quint8 pid) {
@@ -118,9 +121,11 @@ ObdPidValue ObdPidReader::read(quint8 pid) {
 
   const QString command =
       QStringLiteral("01%1").arg(static_cast<int>(pid), 2, 16, QLatin1Char('0')).toUpper();
-  const ElmReply reply = m_link.exchange(command, kCommandTimeoutMs);
+  const ElmReply reply = m_link.exchange(command, m_init.timeoutMs);
   if (reply.status != ElmStatus::Ok) {
-    return failed(reply.reason);
+    ObdPidValue value = failed(reply.reason);
+    value.linkLost = reply.status == ElmStatus::TransportError;
+    return value;
   }
 
   for (const QString& line : reply.lines) {

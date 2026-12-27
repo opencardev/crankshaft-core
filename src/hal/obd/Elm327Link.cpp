@@ -32,8 +32,9 @@ namespace {
 // on the list: the setup sequence starts with it.
 const QStringList kSetupCommands = {
     QStringLiteral("ATZ"),  QStringLiteral("ATI"),  QStringLiteral("ATE0"),
-    QStringLiteral("ATL0"), QStringLiteral("ATS0"), QStringLiteral("ATH0"),
-    QStringLiteral("ATRV"), QStringLiteral("ATDP"), QStringLiteral("ATDPN"),
+    QStringLiteral("ATE1"), QStringLiteral("ATL0"), QStringLiteral("ATL1"),
+    QStringLiteral("ATS0"), QStringLiteral("ATH0"), QStringLiteral("ATRV"),
+    QStringLiteral("ATDP"), QStringLiteral("ATDPN"),
 };
 
 // Mode 01 request: 01 followed by a two-digit PID, for example 010D or 0142.
