@@ -771,11 +771,11 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
         // The outcome comes later, from devicePaired or pairingFailed. If neither arrives,
         // the pair is reported as failed rather than left pending for the client.
         constexpr int kPairResultTimeoutMs = 90 * 1000;
-        m_pendingPairNames.insert(address, name);
-        QTimer::singleShot(kPairResultTimeoutMs, this, [this, address]() {
-          if (m_pendingPairNames.contains(address)) {
-            broadcastPairResult(address, m_pendingPairNames.take(address), false,
-                                QStringLiteral("Pairing timed out"));
+        const quint64 requestId = m_pairRequests.start(address, name);
+        QTimer::singleShot(kPairResultTimeoutMs, this, [this, address, requestId]() {
+          QString pendingName;
+          if (m_pairRequests.expire(address, requestId, pendingName)) {
+            broadcastPairResult(address, pendingName, false, QStringLiteral("Pairing timed out"));
           }
         });
       }
@@ -793,10 +793,11 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
         // The result comes from BlueZ later: connected or connectionFailed. The timer is a
         // fallback, in case BlueZ never answers.
         constexpr int kConnectResultTimeoutMs = 60 * 1000;
-        m_pendingConnectNames.insert(address, name);
-        QTimer::singleShot(kConnectResultTimeoutMs, this, [this, address]() {
-          if (m_pendingConnectNames.contains(address)) {
-            broadcastConnectResult(address, m_pendingConnectNames.take(address), false,
+        const quint64 requestId = m_connectRequests.start(address, name);
+        QTimer::singleShot(kConnectResultTimeoutMs, this, [this, address, requestId]() {
+          QString pendingName;
+          if (m_connectRequests.expire(address, requestId, pendingName)) {
+            broadcastConnectResult(address, pendingName, false,
                                    QStringLiteral("Connection timed out"));
           }
         });
@@ -992,17 +993,29 @@ void WebSocketServer::connectBluetoothPairingSignals(BluetoothManager* manager) 
 
   connect(manager, &BluetoothManager::connectionFailed, this,
           [this](const QString& address, const QString& error) {
-            if (m_pendingConnectNames.contains(address)) {
-              broadcastConnectResult(address, m_pendingConnectNames.take(address), false,
+            QString name;
+            if (m_connectRequests.finish(address, name)) {
+              broadcastConnectResult(address, name, false,
                                      error.isEmpty() ? QStringLiteral("Failed to connect Bluetooth device")
                                                      : error);
             }
           });
-  connect(manager, &BluetoothManager::deviceConnected, this, [this](const QString& address) {
-    if (m_pendingConnectNames.contains(address)) {
-      broadcastConnectResult(address, m_pendingConnectNames.take(address), true, QString());
-    }
-  });
+  connect(manager, &BluetoothManager::deviceConnected, this,
+          [this, manager](const QString& address) {
+            QString name;
+            if (m_connectRequests.finish(address, name)) {
+              broadcastConnectResult(address, name, true, QString());
+              return;
+            }
+            // Connected by the device itself. Only an audio device becomes the audio output, so
+            // other devices, such as keyboards, are not reported.
+            for (const auto& device : manager->getDiscoveredDevices()) {
+              if (device.address == address && device.type == BluetoothManager::DeviceType::AUDIO) {
+                broadcastConnectResult(address, device.name, true, QString());
+                return;
+              }
+            }
+          });
   // Reported for any disconnect, including one the device starts itself, so clients stay in step.
   connect(manager, &BluetoothManager::deviceDisconnected, this, [this](const QString& address) {
     broadcastDisconnectResult(address, true, QString());
@@ -1016,17 +1029,21 @@ void WebSocketServer::connectBluetoothPairingSignals(BluetoothManager* manager) 
           });
 
   connect(manager, &BluetoothManager::devicePaired, this, [this](const QString& address) {
-    broadcastPairResult(address, m_pendingPairNames.take(address), true, QString());
+    QString name;
+    m_pairRequests.finish(address, name);
+    broadcastPairResult(address, name, true, QString());
   });
   connect(manager, &BluetoothManager::pairingFailed, this,
           [this](const QString& address, const QString& error) {
-            broadcastPairResult(address, m_pendingPairNames.take(address), false,
+            QString name;
+            m_pairRequests.finish(address, name);
+            broadcastPairResult(address, name, false,
                                 error.isEmpty() ? QStringLiteral("Failed to pair Bluetooth device")
                                                 : error);
           });
   connect(manager, &BluetoothManager::pairingPromptRequested, this,
           [this](const PairingPrompt& prompt) {
-            const QString name = m_pendingPairNames.value(prompt.address);
+            const QString name = m_pairRequests.nameOf(prompt.address);
             QVariantMap payload{
                 {QStringLiteral("id"), prompt.id},
                 {QStringLiteral("kind"), pairingPromptKindName(prompt.kind)},

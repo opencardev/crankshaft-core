@@ -34,6 +34,7 @@
 #include <QWebSocketServer>
 
 #include "../../hal/wireless/BluetoothPairingPrompts.h"
+#include "BluetoothRequestTracker.h"
 
 // Forward declarations
 class BluetoothManager;
@@ -436,10 +437,9 @@ class WebSocketServer : public QObject {
   QTimer m_scanTimeoutTimer;
   BluetoothManager* m_cachedBluetoothManager{nullptr};
   QPointer<BluetoothManager> m_pairingSignalsManager;
-  // Device names for pairings in progress, by address, so results can show the name.
-  QHash<QString, QString> m_pendingPairNames;
-  // Device names for connections in progress, by address. A result is sent when BlueZ answers.
-  QHash<QString, QString> m_pendingConnectNames;
+  // Pairings and connections waiting for BlueZ to answer. Each result is sent when BlueZ answers.
+  BluetoothRequestTracker m_pairRequests;
+  BluetoothRequestTracker m_connectRequests;
   int m_videoFrameIntervalMs{66};
   quint64 m_videoFrameSequence{0};
   quint64 m_h264BroadcastCount{0};

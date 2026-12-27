@@ -11,6 +11,7 @@ add_executable(crankshaft-core-tests
     test_websocket_client_contract.cpp
     test_websocket_audio_pairing.cpp
     test_bluetooth_pairing_agent.cpp
+    test_bluetooth_request_tracker.cpp
 )
 
 target_include_directories(crankshaft-core-tests PRIVATE
