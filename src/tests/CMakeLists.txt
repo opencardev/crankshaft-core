@@ -14,6 +14,9 @@ add_executable(crankshaft-core-tests
     test_bluetooth_request_tracker.cpp
     test_elm327_link.cpp
     test_tcp_transport.cpp
+    test_uart_transport.cpp
+    test_obd_mode01.cpp
+    test_obd_service.cpp
 )
 
 target_include_directories(crankshaft-core-tests PRIVATE

@@ -31,6 +31,7 @@
 #include "services/config/ConfigService.h"
 #include "services/eventbus/EventBus.h"
 #include "services/logging/Logger.h"
+#include "services/obd/ObdService.h"
 #include "services/profile/ProfileManager.h"
 #include "services/service_manager/ServiceManager.h"
 #include "services/websocket/WebSocketServer.h"
@@ -263,6 +264,9 @@ int runCoreApplication(int argc, char* argv[], const CoreBuildInfo& buildInfo) {
   webSocketService.initializeServiceConnections();
   Logger::instance().info(
       QString("[STARTUP] %1ms elapsed: WebSocket service started").arg(startupTimer.elapsed()));
+
+  // Declared after webSocketService, so it is destroyed first and stops before the server.
+  std::unique_ptr<ObdService> obdService = startObdServiceFromConfig();
 
   auto& eventBus = EventBus::instance();
   QObject::connect(&eventBus, &EventBus::messagePublished, &app,

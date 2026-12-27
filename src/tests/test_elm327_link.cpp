@@ -20,92 +20,11 @@
 #include <gtest/gtest.h>
 
 #include <QByteArray>
-#include <QList>
 #include <QStringList>
-#include <QVariant>
 
 #include "../hal/obd/Elm327Framer.h"
 #include "../hal/obd/Elm327Link.h"
-#include "../hal/transport/Transport.h"
-
-namespace {
-
-// A transport that answers each write with the next scripted reply, as an adapter
-// answers only after a command. Nothing blocks: waitForData() uses the base default,
-// so a missing reply is a timeout straight away.
-class ScriptedTransport : public Transport {
- public:
-  explicit ScriptedTransport(const QStringList& replies = {}) : m_replies(replies) {}
-
-  TransportType getType() const override {
-    return TransportType::VIRTUAL;
-  }
-  QString getName() const override {
-    return QStringLiteral("scripted");
-  }
-  bool open() override {
-    m_open = true;
-    return true;
-  }
-  void close() override {
-    m_open = false;
-  }
-  bool isOpen() const override {
-    return m_open;
-  }
-  TransportState getState() const override {
-    return m_open ? TransportState::CONNECTED : TransportState::DISCONNECTED;
-  }
-
-  qint64 write(const QByteArray& data) override {
-    if (!m_open) {
-      return -1;
-    }
-    m_written.append(data);
-    if (!m_replies.isEmpty()) {
-      m_pending.append(m_replies.takeFirst().toLatin1());
-    }
-    return data.size();
-  }
-
-  QByteArray read(qint64 maxSize = 0) override {
-    if (maxSize <= 0 || maxSize >= m_pending.size()) {
-      const QByteArray all = m_pending;
-      m_pending.clear();
-      return all;
-    }
-    const QByteArray head = m_pending.left(maxSize);
-    m_pending.remove(0, maxSize);
-    return head;
-  }
-
-  qint64 bytesAvailable() const override {
-    return m_pending.size();
-  }
-  void flush() override {}
-
-  bool configure(const QString&, const QVariant&) override {
-    return false;
-  }
-  QVariant getConfiguration(const QString&) const override {
-    return {};
-  }
-
-  void inject(const QByteArray& bytes) {
-    m_pending.append(bytes);
-  }
-  const QList<QByteArray>& written() const {
-    return m_written;
-  }
-
- private:
-  bool m_open = true;
-  QStringList m_replies;
-  QByteArray m_pending;
-  QList<QByteArray> m_written;
-};
-
-}  // namespace
+#include "TestSupport.h"
 
 // Framer
 

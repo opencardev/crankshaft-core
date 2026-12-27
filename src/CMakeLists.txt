@@ -115,6 +115,7 @@ set(CORE_SOURCES
   services/audio/AudioOutputs.cpp
   services/extensions/ExtensionManager.cpp
   services/diagnostics/DiagnosticsEndpoint.cpp
+  services/obd/ObdService.cpp
 
   # Transport Layer
   hal/transport/Transport.cpp
@@ -124,6 +125,7 @@ set(CORE_SOURCES
   # OBD Adapter Link (ELM327 text protocol over any transport)
   hal/obd/Elm327Framer.cpp
   hal/obd/Elm327Link.cpp
+  hal/obd/ObdMode01.cpp
 
   # Functional Device Layer
   hal/functional/FunctionalDevice.cpp
