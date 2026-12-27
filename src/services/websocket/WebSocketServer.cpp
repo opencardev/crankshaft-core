@@ -503,6 +503,25 @@ void WebSocketServer::handleSubscribe(QWebSocket* client, const QString& topic) 
   }
 }
 
+namespace {
+
+// The devices BlueZ has found, in the shape the UI reads.
+QVariantList bluetoothDeviceList(BluetoothManager& manager) {
+  const QVector<BluetoothManager::BluetoothDevice> discovered = manager.getDiscoveredDevices();
+  QVariantList devices;
+  devices.reserve(discovered.size());
+  for (const auto& dev : discovered) {
+    devices.append(QVariantMap{{QStringLiteral("address"), dev.address},
+                               {QStringLiteral("name"), dev.name},
+                               {QStringLiteral("paired"), dev.paired},
+                               {QStringLiteral("connected"), dev.connected},
+                               {QStringLiteral("rssi"), dev.rssi}});
+  }
+  return devices;
+}
+
+}  // namespace
+
 void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& payload) {
   if (topic.startsWith(QStringLiteral("android-auto/")) && m_serviceManager) {
     AndroidAutoService* aaService = m_serviceManager->getAndroidAutoService();
@@ -831,21 +850,6 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
 }
 
 namespace {
-
-// The devices BlueZ has found, in the shape the UI reads.
-QVariantList bluetoothDeviceList(BluetoothManager& manager) {
-  const QVector<BluetoothManager::BluetoothDevice> discovered = manager.getDiscoveredDevices();
-  QVariantList devices;
-  devices.reserve(discovered.size());
-  for (const auto& dev : discovered) {
-    devices.append(QVariantMap{{QStringLiteral("address"), dev.address},
-                               {QStringLiteral("name"), dev.name},
-                               {QStringLiteral("paired"), dev.paired},
-                               {QStringLiteral("connected"), dev.connected},
-                               {QStringLiteral("rssi"), dev.rssi}});
-  }
-  return devices;
-}
 
 QVariantMap audioStateOrUnavailable(const AudioRouter* router) {
   if (!router) {
