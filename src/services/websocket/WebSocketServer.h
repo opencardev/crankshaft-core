@@ -28,8 +28,11 @@
 #include <QSslConfiguration>
 #include <QSet>
 #include <QTimer>
+#include <QVariantMap>
 #include <QWebSocket>
 #include <QWebSocketServer>
+
+#include "../../hal/wireless/BluetoothPairingPrompts.h"
 
 // Forward declarations
 class BluetoothManager;
@@ -259,6 +262,39 @@ class WebSocketServer : public QObject {
                                                 const ClientHelloContractConfig& config)
       -> ClientHelloDecision;
   [[nodiscard]] static auto clientHelloDecisionError(ClientHelloDecision decision) -> QString;
+
+  /// One audio/* publish after parsing. Only the field the topic names is set.
+  struct AudioCommand {
+    QString topic;
+    int intValue{0};        ///< audio/volume/set, audio/balance/set
+    bool boolValue{false};  ///< audio/mute/set, audio/ducking/set, audio/bluetooth_auto_select/set
+    QString device;         ///< audio/output/set; empty selects the system default
+  };
+
+  /**
+   * @brief Parse and type-check an audio/* publish, before any value reaches the router.
+   * @param reason On failure, the rejection code to send: invalid_payload or unknown_audio_topic.
+   * @return true if the topic is known and its payload has the right types.
+   */
+  [[nodiscard]] static auto parseAudioCommand(const QString& topic, const QVariantMap& payload,
+                                              AudioCommand& command, QString& reason) -> bool;
+
+  /// One bluetooth/pairing/respond after parsing.
+  struct PairingResponseRequest {
+    QString id;
+    bool accepted{false};
+    QString answer;  ///< Never logged
+  };
+
+  /**
+   * @brief Type-check a bluetooth/pairing/respond payload.
+   * @return true if id is a non-empty string and accept is a boolean. The answer is optional.
+   */
+  [[nodiscard]] static auto parsePairingResponse(const QVariantMap& payload,
+                                                 PairingResponseRequest& request) -> bool;
+
+  /// Rejection code for a pairing response the agent did not accept; empty when answered.
+  [[nodiscard]] static auto pairingResponseReason(PairingResponse response) -> QString;
 
   /**
    * @brief Inject service manager for event relay

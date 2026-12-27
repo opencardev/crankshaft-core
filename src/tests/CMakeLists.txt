@@ -9,6 +9,8 @@ add_executable(crankshaft-core-tests
     test_aasdk_error_classification.cpp
     test_android_auto_transport_mode.cpp
     test_websocket_client_contract.cpp
+    test_websocket_audio_pairing.cpp
+    test_bluetooth_pairing_agent.cpp
 )
 
 target_include_directories(crankshaft-core-tests PRIVATE
@@ -16,7 +18,7 @@ target_include_directories(crankshaft-core-tests PRIVATE
 )
 
 target_link_libraries(crankshaft-core-tests PRIVATE crankshaft-core-lib gtest gmock)
-target_link_libraries(crankshaft-core-tests PRIVATE Qt6::Core Qt6::WebSockets)
+target_link_libraries(crankshaft-core-tests PRIVATE Qt6::Core Qt6::WebSockets Qt6::DBus)
 
 enable_testing()
 add_test(NAME crankshaft-core-tests COMMAND crankshaft-core-tests)

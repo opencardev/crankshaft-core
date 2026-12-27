@@ -39,6 +39,14 @@ QString runtimeSocketPath(const char* socketName) {
 
 }  // namespace
 
+TEST(AudioRouterTest, OnlyMediaAndSystemAudioAreDucked) {
+  EXPECT_TRUE(audioStreamDuckable(AAudioStreamRole::MEDIA));
+  EXPECT_TRUE(audioStreamDuckable(AAudioStreamRole::SYSTEM_AUDIO));
+  // Guidance is what ducking yields to, and a phone call must stay audible during guidance.
+  EXPECT_FALSE(audioStreamDuckable(AAudioStreamRole::GUIDANCE));
+  EXPECT_FALSE(audioStreamDuckable(AAudioStreamRole::PHONE_CALL));
+}
+
 TEST(AudioRouterTest, InitializeReturnsTrueWhenPipeWireSocketExists) {
   QTemporaryDir runtimeDir;
   ASSERT_TRUE(runtimeDir.isValid());
@@ -85,4 +93,76 @@ TEST(AudioRouterTest, InitializeReturnsFalseAfterBackendDisappearsAndShutdown) {
   ASSERT_TRUE(QFile::remove(socketFile.fileName()));
   EXPECT_FALSE(audioRouter.initialize());
   EXPECT_TRUE(audioRouter.shutdown());
+}
+
+namespace {
+
+const QString kHdmi = QStringLiteral("alsa_output.hdmi");
+const QString kSpeaker = QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1");
+
+QList<AudioOutput> listing(bool withSpeaker) {
+  QList<AudioOutput> outputs = {AudioOutput{kHdmi, QStringLiteral("HDMI"), false}};
+  if (withSpeaker) {
+    outputs.append(AudioOutput{kSpeaker, QStringLiteral("Car Speaker"), true});
+  }
+  return outputs;
+}
+
+}  // namespace
+
+TEST(AudioRouterTest, BluetoothSpeakerDoesNotReplaceTheSavedOutput) {
+  MediaPipeline mediaPipeline;
+  AudioRouter audioRouter(&mediaPipeline);
+
+  audioRouter.applyOutputListing(listing(false));
+  // Whether the sink opens depends on the sound server, so only the saved choice is checked.
+  audioRouter.setOutputDevice(kHdmi);
+  ASSERT_EQ(audioRouter.outputDevice(), kHdmi);
+
+  // The speaker connects and is selected for this session, but the user's choice is kept.
+  audioRouter.applyOutputListing(listing(true));
+  EXPECT_EQ(audioRouter.outputDevice(), kHdmi);
+  EXPECT_EQ(audioRouter.stateSnapshot()[QStringLiteral("outputs")].toList().size(), 2);
+
+  // The speaker disconnects. The saved choice is still the one in effect.
+  audioRouter.applyOutputListing(listing(false));
+  EXPECT_EQ(audioRouter.outputDevice(), kHdmi);
+}
+
+TEST(AudioRouterTest, StartupListingDoesNotSelectAConnectedSpeaker) {
+  MediaPipeline mediaPipeline;
+  AudioRouter audioRouter(&mediaPipeline);
+
+  // The speaker is already connected when the router first reads the listing.
+  audioRouter.applyOutputListing(listing(true));
+  EXPECT_TRUE(audioRouter.outputDevice().isEmpty());
+}
+
+TEST(AudioRouterTest, OutputOutsideTheListingIsRejectedAndNotRemembered) {
+  MediaPipeline mediaPipeline;
+  AudioRouter audioRouter(&mediaPipeline);
+
+  audioRouter.applyOutputListing(listing(false));
+  EXPECT_FALSE(audioRouter.setOutputDevice(QStringLiteral("alsa_output.missing")));
+  EXPECT_TRUE(audioRouter.outputDevice().isEmpty());
+}
+
+TEST(AudioRouterTest, BluetoothAutoSelectIsOnByDefaultAndCanBeTurnedOff) {
+  MediaPipeline mediaPipeline;
+  AudioRouter audioRouter(&mediaPipeline);
+
+  EXPECT_TRUE(audioRouter.bluetoothAutoSelect());
+  EXPECT_TRUE(audioRouter.setBluetoothAutoSelect(false));
+  EXPECT_FALSE(audioRouter.bluetoothAutoSelect());
+  EXPECT_FALSE(audioRouter.stateSnapshot()[QStringLiteral("bluetooth_auto_select")].toBool());
+}
+
+TEST(AudioRouterTest, OutOfRangeLevelsAreRejected) {
+  MediaPipeline mediaPipeline;
+  AudioRouter audioRouter(&mediaPipeline);
+
+  EXPECT_FALSE(audioRouter.setVolume(101));
+  EXPECT_FALSE(audioRouter.setVolume(-1));
+  EXPECT_FALSE(audioRouter.setBalance(-101));
+  EXPECT_FALSE(audioRouter.setBalance(101));
 }

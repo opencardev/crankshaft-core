@@ -201,6 +201,22 @@ void WebSocketServer::initializeServiceConnections() {
 
   Logger::instance().info("[WebSocketServer] Initializing service connections...");
   setupAndroidAutoConnections();
+
+  // A speaker can start pairing by itself, before any client sends a bluetooth/ topic. So
+  // connect the pairing signals as soon as the Bluetooth service runs, and again each time
+  // it starts.
+  if (BluetoothManager* manager = m_serviceManager->getBluetoothManager()) {
+    connectBluetoothPairingSignals(manager);
+  }
+  connect(m_serviceManager, &ServiceManager::serviceStarted, this,
+          [this](const QString& deviceName, bool success) {
+            if (!success || deviceName != QLatin1String("Bluetooth")) {
+              return;
+            }
+            if (BluetoothManager* manager = m_serviceManager->getBluetoothManager()) {
+              connectBluetoothPairingSignals(manager);
+            }
+          });
 }
 
 void WebSocketServer::onNewConnection() {
@@ -753,8 +769,16 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
       if (address.isEmpty() || !bluetoothManager->pair(address)) {
         broadcastPairResult(address, name, false, QStringLiteral("Failed to pair Bluetooth device"));
       } else {
-        // The outcome comes later, from devicePaired or pairingFailed.
+        // The outcome comes later, from devicePaired or pairingFailed. If neither arrives,
+        // the pair is reported as failed rather than left pending for the client.
+        constexpr int kPairResultTimeoutMs = 90 * 1000;
         m_pendingPairNames.insert(address, name);
+        QTimer::singleShot(kPairResultTimeoutMs, this, [this, address]() {
+          if (m_pendingPairNames.contains(address)) {
+            broadcastPairResult(address, m_pendingPairNames.take(address), false,
+                                QStringLiteral("Pairing timed out"));
+          }
+        });
       }
     } else if (topic == QStringLiteral("bluetooth/pairing/respond")) {
       handlePairingResponse(bluetoothManager, payload);
@@ -815,7 +839,103 @@ QVariantMap audioStateOrUnavailable(const AudioRouter* router) {
   return router->stateSnapshot();
 }
 
+// Apply a parsed audio command. On rejection, reason is the code to send to clients.
+bool applyAudioCommand(AudioRouter& router, const WebSocketServer::AudioCommand& command,
+                       QString& reason) {
+  const QString& topic = command.topic;
+  if (topic == QStringLiteral("audio/volume/set")) {
+    reason = QStringLiteral("out_of_range");
+    return router.setVolume(command.intValue);
+  }
+  if (topic == QStringLiteral("audio/mute/set")) {
+    reason = QStringLiteral("invalid_payload");
+    return router.setMuted(command.boolValue);
+  }
+  if (topic == QStringLiteral("audio/balance/set")) {
+    reason = QStringLiteral("out_of_range");
+    return router.setBalance(command.intValue);
+  }
+  if (topic == QStringLiteral("audio/ducking/set")) {
+    reason = QStringLiteral("invalid_payload");
+    return router.enableAudioDucking(command.boolValue);
+  }
+  if (topic == QStringLiteral("audio/bluetooth_auto_select/set")) {
+    reason = QStringLiteral("invalid_payload");
+    return router.setBluetoothAutoSelect(command.boolValue);
+  }
+
+  // audio/output/set. An empty device selects the system default; any other id must be listed.
+  if (!command.device.isEmpty() && !router.hasOutput(command.device)) {
+    reason = QStringLiteral("output_not_found");
+    return false;
+  }
+  reason = QStringLiteral("output_unavailable");
+  return router.setOutputDevice(command.device);
+}
+
 }  // namespace
+
+bool WebSocketServer::parseAudioCommand(const QString& topic, const QVariantMap& payload,
+                                        AudioCommand& command, QString& reason) {
+  command = AudioCommand{};
+  command.topic = topic;
+  reason = QStringLiteral("invalid_payload");
+
+  // Each value is checked against its type here. The router then checks its range.
+  if (topic == QStringLiteral("audio/volume/set") || topic == QStringLiteral("audio/balance/set")) {
+    const QString key = topic == QStringLiteral("audio/volume/set") ? QStringLiteral("volume")
+                                                                     : QStringLiteral("balance");
+    bool ok = false;
+    command.intValue = payload.value(key).toInt(&ok);
+    return ok;
+  }
+  if (topic == QStringLiteral("audio/mute/set") || topic == QStringLiteral("audio/ducking/set") ||
+      topic == QStringLiteral("audio/bluetooth_auto_select/set")) {
+    const QString key = topic == QStringLiteral("audio/mute/set") ? QStringLiteral("muted")
+                                                                   : QStringLiteral("enabled");
+    const QVariant value = payload.value(key);
+    if (value.typeId() != QMetaType::Bool) {
+      return false;
+    }
+    command.boolValue = value.toBool();
+    return true;
+  }
+  if (topic == QStringLiteral("audio/output/set")) {
+    // An empty device selects the system default. Any other id must be in the listing.
+    const QVariant device = payload.value(QStringLiteral("device"));
+    if (device.typeId() != QMetaType::QString) {
+      return false;
+    }
+    command.device = device.toString();
+    return true;
+  }
+
+  reason = QStringLiteral("unknown_audio_topic");
+  return false;
+}
+
+QString WebSocketServer::pairingResponseReason(PairingResponse response) {
+  switch (response) {
+    case PairingResponse::Answered:
+      return QString();
+    case PairingResponse::UnknownPrompt:
+      return QStringLiteral("unknown_prompt");
+    case PairingResponse::InvalidAnswer:
+      return QStringLiteral("invalid_answer");
+  }
+  return QString();
+}
+
+bool WebSocketServer::parsePairingResponse(const QVariantMap& payload,
+                                           PairingResponseRequest& request) {
+  const QVariant idValue = payload.value(QStringLiteral("id"));
+  const QVariant acceptValue = payload.value(QStringLiteral("accept"));
+  request.id = idValue.toString();
+  request.accepted = acceptValue.typeId() == QMetaType::Bool && acceptValue.toBool();
+  request.answer = payload.value(QStringLiteral("answer")).toString();
+  return idValue.typeId() == QMetaType::QString && !request.id.isEmpty() &&
+         acceptValue.typeId() == QMetaType::Bool;
+}
 
 void WebSocketServer::handleAudioPublish(const QString& topic, const QVariantMap& payload) {
   // Audio control is publish-based, like bluetooth/*. Each topic takes one named
@@ -823,53 +943,13 @@ void WebSocketServer::handleAudioPublish(const QString& topic, const QVariantMap
   AudioRouter* router = m_serviceManager->getAudioRouter();
 
   bool accepted = false;
-  QString reason = QStringLiteral("invalid_payload");
+  QString reason;
 
+  AudioCommand command;
   if (!router) {
     reason = QStringLiteral("audio_unavailable");
-  } else if (topic == QStringLiteral("audio/volume/set")) {
-    bool ok = false;
-    const int volume = payload.value(QStringLiteral("volume")).toInt(&ok);
-    if (ok) {
-      accepted = router->setVolume(volume);
-      reason = QStringLiteral("out_of_range");
-    }
-  } else if (topic == QStringLiteral("audio/mute/set")) {
-    const QVariant muted = payload.value(QStringLiteral("muted"));
-    if (muted.typeId() == QMetaType::Bool) {
-      accepted = router->setMuted(muted.toBool());
-    }
-  } else if (topic == QStringLiteral("audio/balance/set")) {
-    bool ok = false;
-    const int balance = payload.value(QStringLiteral("balance")).toInt(&ok);
-    if (ok) {
-      accepted = router->setBalance(balance);
-      reason = QStringLiteral("out_of_range");
-    }
-  } else if (topic == QStringLiteral("audio/ducking/set")) {
-    const QVariant enabled = payload.value(QStringLiteral("enabled"));
-    if (enabled.typeId() == QMetaType::Bool) {
-      accepted = router->enableAudioDucking(enabled.toBool());
-    }
-  } else if (topic == QStringLiteral("audio/bluetooth_auto_select/set")) {
-    const QVariant enabled = payload.value(QStringLiteral("enabled"));
-    if (enabled.typeId() == QMetaType::Bool) {
-      accepted = router->setBluetoothAutoSelect(enabled.toBool());
-    }
-  } else if (topic == QStringLiteral("audio/output/set")) {
-    // An empty device selects the system default. Any other id must be in the listing.
-    const QVariant device = payload.value(QStringLiteral("device"));
-    if (device.typeId() == QMetaType::QString) {
-      const QString id = device.toString();
-      if (id.isEmpty() || router->hasOutput(id)) {
-        accepted = router->setOutputDevice(id);
-        reason = QStringLiteral("output_unavailable");
-      } else {
-        reason = QStringLiteral("output_not_found");
-      }
-    }
-  } else {
-    reason = QStringLiteral("unknown_audio_topic");
+  } else if (parseAudioCommand(topic, payload, command, reason)) {
+    accepted = applyAudioCommand(*router, command, reason);
   }
 
   if (!accepted) {
@@ -939,32 +1019,22 @@ void WebSocketServer::handlePairingResponse(BluetoothManager* manager,
                                             const QVariantMap& payload) {
   // Parse, then hand the answer to the agent, which checks it against the pending prompt.
   // The answer text is never logged.
-  const QVariant idValue = payload.value(QStringLiteral("id"));
-  const QVariant acceptValue = payload.value(QStringLiteral("accept"));
-  const QString id = idValue.toString();
-  if (idValue.typeId() != QMetaType::QString || id.isEmpty() ||
-      acceptValue.typeId() != QMetaType::Bool) {
+  PairingResponseRequest request;
+  if (!parsePairingResponse(payload, request)) {
     broadcastEvent(QStringLiteral("bluetooth/pairing/rejected"),
-                   QVariantMap{{QStringLiteral("id"), id},
+                   QVariantMap{{QStringLiteral("id"), payload.value(QStringLiteral("id")).toString()},
                                {QStringLiteral("reason"), QStringLiteral("invalid_payload")}});
     return;
   }
 
-  const QString answer = payload.value(QStringLiteral("answer")).toString();
-  QString reason;
-  switch (manager->respondToPairing(id, acceptValue.toBool(), answer)) {
-    case PairingResponse::Answered:
-      return;  // bluetooth/pairing/closed follows when BlueZ has the answer
-    case PairingResponse::UnknownPrompt:
-      reason = QStringLiteral("unknown_prompt");
-      break;
-    case PairingResponse::InvalidAnswer:
-      reason = QStringLiteral("invalid_answer");
-      break;
+  const PairingResponse response =
+      manager->respondToPairing(request.id, request.accepted, request.answer);
+  if (response == PairingResponse::Answered) {
+    return;  // bluetooth/pairing/closed follows when BlueZ has the answer
   }
   broadcastEvent(QStringLiteral("bluetooth/pairing/rejected"),
-                 QVariantMap{{QStringLiteral("id"), id},
-                             {QStringLiteral("reason"), reason}});
+                 QVariantMap{{QStringLiteral("id"), request.id},
+                             {QStringLiteral("reason"), pairingResponseReason(response)}});
 }
 
 void WebSocketServer::sendAudioStateTo(QWebSocket* client) const {

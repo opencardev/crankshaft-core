@@ -57,6 +57,13 @@ class AudioHAL : public QObject {
   /** @brief Sink in use: the PulseAudio sink name, or empty for the system default. */
   [[nodiscard]] auto outputDevice() const -> QString;
 
+  /**
+   * @brief True after the default sink could not be restored, so audio is discarded.
+   *
+   * The pipeline then runs on a null sink, and setOutputDevice() retries on the next call.
+   */
+  [[nodiscard]] auto isSinkDegraded() const -> bool;
+
   auto startStream(const QString& streamName, int sampleRate, int channels) -> bool;
   auto stopStream(const QString& streamName) -> bool;
 

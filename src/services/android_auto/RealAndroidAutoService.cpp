@@ -7748,9 +7748,8 @@ void RealAndroidAutoService::routeMediaAudioToVehicle(const QByteArray& audioDat
     return;
   }
 
-  if (!m_audioRouter->routeAudioFrame(AAudioStreamRole::MEDIA, audioData)) {
-    Logger::instance().warning("[RealAndroidAutoService] Failed to route media audio");
-  }
+  // The router logs a failed push once per run, not once per frame.
+  m_audioRouter->routeAudioFrame(AAudioStreamRole::MEDIA, audioData);
 }
 
 void RealAndroidAutoService::routeGuidanceAudioToVehicle(const QByteArray& audioData) {
@@ -7761,9 +7760,7 @@ void RealAndroidAutoService::routeGuidanceAudioToVehicle(const QByteArray& audio
   }
 
   // Ducking is driven by the router itself: guidance frames hold it open briefly.
-  if (!m_audioRouter->routeAudioFrame(AAudioStreamRole::GUIDANCE, audioData)) {
-    Logger::instance().warning("[RealAndroidAutoService] Failed to route guidance audio");
-  }
+  m_audioRouter->routeAudioFrame(AAudioStreamRole::GUIDANCE, audioData);
 }
 
 void RealAndroidAutoService::routeSystemAudioToVehicle(const QByteArray& audioData) {
@@ -7773,9 +7770,7 @@ void RealAndroidAutoService::routeSystemAudioToVehicle(const QByteArray& audioDa
     return;
   }
 
-  if (!m_audioRouter->routeAudioFrame(AAudioStreamRole::SYSTEM_AUDIO, audioData)) {
-    Logger::instance().warning("[RealAndroidAutoService] Failed to route system audio");
-  }
+  m_audioRouter->routeAudioFrame(AAudioStreamRole::SYSTEM_AUDIO, audioData);
 }
 
 void RealAndroidAutoService::routeTelephonyAudioToVehicle(const QByteArray& audioData) {
@@ -7785,10 +7780,8 @@ void RealAndroidAutoService::routeTelephonyAudioToVehicle(const QByteArray& audi
     return;
   }
 
-  // Phone-call audio ducks media but does not hold guidance ducking open.
-  if (!m_audioRouter->routeAudioFrame(AAudioStreamRole::PHONE_CALL, audioData)) {
-    Logger::instance().warning("[RealAndroidAutoService] Failed to route telephony audio");
-  }
+  // The router never ducks phone-call audio, and phone-call frames do not start a guidance hold.
+  m_audioRouter->routeAudioFrame(AAudioStreamRole::PHONE_CALL, audioData);
 }
 
 void RealAndroidAutoService::onTelephonyAudioChannelUpdate(const QByteArray& data) {
