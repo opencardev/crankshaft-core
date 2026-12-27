@@ -727,21 +727,11 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
                                   success ? QString() : QStringLiteral("Failed to update Bluetooth enabled state")}});
     } else if (topic == QStringLiteral("bluetooth/scan/request")) {
       const bool success = bluetoothManager->startDiscovery();
-      QVector<BluetoothManager::BluetoothDevice> discovered =
-          bluetoothManager->getDiscoveredDevices();
-      QVariantList devices;
-      devices.reserve(discovered.size());
-      for (const auto& dev : discovered) {
-        devices.append(QVariantMap{{QStringLiteral("address"), dev.address},
-                                   {QStringLiteral("name"), dev.name},
-                                   {QStringLiteral("paired"), dev.paired},
-                                   {QStringLiteral("connected"), dev.connected},
-                                   {QStringLiteral("rssi"), dev.rssi}});
-      }
+      // The scan is running once the request is accepted. Its devices arrive as they are found.
       broadcastEvent(QStringLiteral("bluetooth/scan/result"),
                      QVariantMap{{QStringLiteral("success"), success},
-                                 {QStringLiteral("discovering"), bluetoothManager->isDiscovering()},
-                                 {QStringLiteral("devices"), devices},
+                                 {QStringLiteral("discovering"), success},
+                                 {QStringLiteral("devices"), bluetoothDeviceList(*bluetoothManager)},
                                  {QStringLiteral("error"),
                                   success ? QString() : QStringLiteral("Failed to start Bluetooth discovery")}});
       if (success) {
@@ -752,13 +742,22 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
         Logger::instance().info(
             QString("[WebSocketServer] Bluetooth scan started; timeout in %1s").arg(timeoutSecs));
       }
+    } else if (topic == QStringLiteral("bluetooth/devices/request")) {
+      // Lists what has been found so far. Unlike scan/request, this does not start a scan.
+      broadcastEvent(QStringLiteral("bluetooth/scan/result"),
+                     QVariantMap{{QStringLiteral("success"), true},
+                                 {QStringLiteral("discovering"), bluetoothManager->isDiscovering()},
+                                 {QStringLiteral("devices"), bluetoothDeviceList(*bluetoothManager)},
+                                 {QStringLiteral("error"), QString()}});
     } else if (topic == QStringLiteral("bluetooth/scan/stop")) {
       m_scanTimeoutTimer.stop();
       m_cachedBluetoothManager = nullptr;
       const bool success = bluetoothManager->stopDiscovery();
+      // Once stopped, the scan is no longer running. If the stop failed, it may still be.
       broadcastEvent(QStringLiteral("bluetooth/scan/stopped"),
                      QVariantMap{{QStringLiteral("success"), success},
-                                 {QStringLiteral("discovering"), bluetoothManager->isDiscovering()},
+                                 {QStringLiteral("discovering"),
+                                  success ? false : bluetoothManager->isDiscovering()},
                                  {QStringLiteral("error"),
                                   success ? QString() : QStringLiteral("Failed to stop Bluetooth discovery")}});
     } else if (topic == QStringLiteral("bluetooth/pair")) {
@@ -787,28 +786,30 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
                                             payload.value(QStringLiteral("id")))
                                   .toString();
       const QString name = payload.value(QStringLiteral("name"), address).toString();
-      const bool success = !address.isEmpty() && bluetoothManager->connect(address);
-      broadcastEvent(QStringLiteral("bluetooth/connect/result"),
-                     QVariantMap{{QStringLiteral("success"), success},
-                                 {QStringLiteral("id"), address},
-                                 {QStringLiteral("address"), address},
-                                 {QStringLiteral("name"), name},
-                                 {QStringLiteral("error"),
-                                  success ? QString() : QStringLiteral("Failed to connect Bluetooth device")}});
+      if (address.isEmpty() || !bluetoothManager->connect(address)) {
+        broadcastConnectResult(address, name, false,
+                               QStringLiteral("Failed to connect Bluetooth device"));
+      } else {
+        // The result comes from BlueZ later: connected or connectionFailed. The timer is a
+        // fallback, in case BlueZ never answers.
+        constexpr int kConnectResultTimeoutMs = 60 * 1000;
+        m_pendingConnectNames.insert(address, name);
+        QTimer::singleShot(kConnectResultTimeoutMs, this, [this, address]() {
+          if (m_pendingConnectNames.contains(address)) {
+            broadcastConnectResult(address, m_pendingConnectNames.take(address), false,
+                                   QStringLiteral("Connection timed out"));
+          }
+        });
+      }
     } else if (topic == QStringLiteral("bluetooth/disconnect")) {
       const QString address = payload.value(QStringLiteral("address"),
                                             payload.value(QStringLiteral("id")))
                                   .toString();
-      const QString name = payload.value(QStringLiteral("name"), address).toString();
-      const bool success = !address.isEmpty() && bluetoothManager->disconnect(address);
-      broadcastEvent(QStringLiteral("bluetooth/disconnect/result"),
-                     QVariantMap{{QStringLiteral("success"), success},
-                                 {QStringLiteral("id"), address},
-                                 {QStringLiteral("address"), address},
-                                 {QStringLiteral("name"), name},
-                                 {QStringLiteral("error"),
-                                  success ? QString()
-                                          : QStringLiteral("Failed to disconnect Bluetooth device")}});
+      if (address.isEmpty() || !bluetoothManager->disconnect(address)) {
+        broadcastDisconnectResult(address, false,
+                                  QStringLiteral("Failed to disconnect Bluetooth device"));
+      }
+      // Otherwise the result comes from BlueZ: deviceDisconnected or disconnectionFailed.
     } else if (topic == QStringLiteral("bluetooth/unpair")) {
       const QString address = payload.value(QStringLiteral("address"),
                                             payload.value(QStringLiteral("id")))
@@ -829,6 +830,21 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
 }
 
 namespace {
+
+// The devices BlueZ has found, in the shape the UI reads.
+QVariantList bluetoothDeviceList(BluetoothManager& manager) {
+  const QVector<BluetoothManager::BluetoothDevice> discovered = manager.getDiscoveredDevices();
+  QVariantList devices;
+  devices.reserve(discovered.size());
+  for (const auto& dev : discovered) {
+    devices.append(QVariantMap{{QStringLiteral("address"), dev.address},
+                               {QStringLiteral("name"), dev.name},
+                               {QStringLiteral("paired"), dev.paired},
+                               {QStringLiteral("connected"), dev.connected},
+                               {QStringLiteral("rssi"), dev.rssi}});
+  }
+  return devices;
+}
 
 QVariantMap audioStateOrUnavailable(const AudioRouter* router) {
   if (!router) {
@@ -967,7 +983,37 @@ void WebSocketServer::handleAudioPublish(const QString& topic, const QVariantMap
 }
 
 void WebSocketServer::connectBluetoothPairingSignals(BluetoothManager* manager) {
+  // Connect once per manager. A restarted service calls this again, and connecting twice
+  // would send every result twice.
+  if (!manager || manager == m_pairingSignalsManager) {
+    return;
+  }
   m_pairingSignalsManager = manager;
+
+  connect(manager, &BluetoothManager::connectionFailed, this,
+          [this](const QString& address, const QString& error) {
+            if (m_pendingConnectNames.contains(address)) {
+              broadcastConnectResult(address, m_pendingConnectNames.take(address), false,
+                                     error.isEmpty() ? QStringLiteral("Failed to connect Bluetooth device")
+                                                     : error);
+            }
+          });
+  connect(manager, &BluetoothManager::deviceConnected, this, [this](const QString& address) {
+    if (m_pendingConnectNames.contains(address)) {
+      broadcastConnectResult(address, m_pendingConnectNames.take(address), true, QString());
+    }
+  });
+  // Reported for any disconnect, including one the device starts itself, so clients stay in step.
+  connect(manager, &BluetoothManager::deviceDisconnected, this, [this](const QString& address) {
+    broadcastDisconnectResult(address, true, QString());
+  });
+  connect(manager, &BluetoothManager::disconnectionFailed, this,
+          [this](const QString& address, const QString& error) {
+            broadcastDisconnectResult(address, false,
+                                      error.isEmpty()
+                                          ? QStringLiteral("Failed to disconnect Bluetooth device")
+                                          : error);
+          });
 
   connect(manager, &BluetoothManager::devicePaired, this, [this](const QString& address) {
     broadcastPairResult(address, m_pendingPairNames.take(address), true, QString());
@@ -1012,6 +1058,25 @@ void WebSocketServer::broadcastPairResult(const QString& address, const QString&
                              {QStringLiteral("id"), address},
                              {QStringLiteral("address"), address},
                              {QStringLiteral("name"), name.isEmpty() ? address : name},
+                             {QStringLiteral("error"), error}});
+}
+
+void WebSocketServer::broadcastConnectResult(const QString& address, const QString& name,
+                                             bool success, const QString& error) {
+  broadcastEvent(QStringLiteral("bluetooth/connect/result"),
+                 QVariantMap{{QStringLiteral("success"), success},
+                             {QStringLiteral("id"), address},
+                             {QStringLiteral("address"), address},
+                             {QStringLiteral("name"), name.isEmpty() ? address : name},
+                             {QStringLiteral("error"), error}});
+}
+
+void WebSocketServer::broadcastDisconnectResult(const QString& address, bool success,
+                                                const QString& error) {
+  broadcastEvent(QStringLiteral("bluetooth/disconnect/result"),
+                 QVariantMap{{QStringLiteral("success"), success},
+                             {QStringLiteral("id"), address},
+                             {QStringLiteral("address"), address},
                              {QStringLiteral("error"), error}});
 }
 

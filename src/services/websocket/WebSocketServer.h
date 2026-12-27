@@ -25,6 +25,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QSslConfiguration>
 #include <QSet>
 #include <QTimer>
@@ -373,13 +374,19 @@ class WebSocketServer : public QObject {
   void handleAudioPublish(const QString& topic, const QVariantMap& payload);
   /// Send the current audio state to one client (used on subscribe to audio/state)
   void sendAudioStateTo(QWebSocket* client) const;
-  /// Forward pairing events from the Bluetooth manager to clients (connected once per manager)
+  /// Forward pairing, connection and disconnection outcomes from the Bluetooth manager to clients.
+  /// Connects once per manager: calling it again for the same manager does nothing.
   void connectBluetoothPairingSignals(BluetoothManager* manager);
   /// Handle bluetooth/pairing/respond: the user's answer to a pairing prompt
   void handlePairingResponse(BluetoothManager* manager, const QVariantMap& payload);
   /// Broadcast the outcome of a pairing: the name is shown, or the error when it failed
   void broadcastPairResult(const QString& address, const QString& name, bool success,
                            const QString& error);
+  /// Broadcast the outcome of a connect request, once BlueZ has answered
+  void broadcastConnectResult(const QString& address, const QString& name, bool success,
+                              const QString& error);
+  /// Broadcast the outcome of a disconnect, whether requested by a client or by the device
+  void broadcastDisconnectResult(const QString& address, bool success, const QString& error);
   /// Handle localhost-only admin API requests from provisioning UI
   void handleAdminApiRequest(QWebSocket* client, const QJsonObject& request);
   /// Route service command to appropriate service handler
@@ -428,9 +435,11 @@ class WebSocketServer : public QObject {
   qint64 m_lastVideoFrameBroadcastMs{0};
   QTimer m_scanTimeoutTimer;
   BluetoothManager* m_cachedBluetoothManager{nullptr};
-  BluetoothManager* m_pairingSignalsManager{nullptr};
+  QPointer<BluetoothManager> m_pairingSignalsManager;
   // Device names for pairings in progress, by address, so results can show the name.
   QHash<QString, QString> m_pendingPairNames;
+  // Device names for connections in progress, by address. A result is sent when BlueZ answers.
+  QHash<QString, QString> m_pendingConnectNames;
   int m_videoFrameIntervalMs{66};
   quint64 m_videoFrameSequence{0};
   quint64 m_h264BroadcastCount{0};

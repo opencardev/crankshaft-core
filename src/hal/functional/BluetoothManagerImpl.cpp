@@ -132,6 +132,10 @@ class DbusBluetoothManagerBackend : public BluetoothManagerBackend {
             [this](const QString& address, const QString& error) {
               emit errorOccurred(QString("Connection failed for %1: %2").arg(address, error));
             });
+    connect(m_hal, &BluetoothHAL::connectionFailed, this,
+            &BluetoothManagerBackend::connectionFailed);
+    connect(m_hal, &BluetoothHAL::disconnectionFailed, this,
+            &BluetoothManagerBackend::disconnectionFailed);
   }
 
   auto initialise() -> bool override {
@@ -275,6 +279,10 @@ BluetoothManagerImpl::BluetoothManagerImpl(BluetoothManagerBackend* backend, QOb
        &BluetoothManager::deviceConnected);
   QObject::connect(m_backend, &BluetoothManagerBackend::deviceDisconnected, this,
        &BluetoothManager::deviceDisconnected);
+  QObject::connect(m_backend, &BluetoothManagerBackend::connectionFailed, this,
+       &BluetoothManager::connectionFailed);
+  QObject::connect(m_backend, &BluetoothManagerBackend::disconnectionFailed, this,
+       &BluetoothManager::disconnectionFailed);
   QObject::connect(m_backend, &BluetoothManagerBackend::audioConnected, this,
        &BluetoothManager::audioConnected);
   QObject::connect(m_backend, &BluetoothManagerBackend::audioDisconnected, this,

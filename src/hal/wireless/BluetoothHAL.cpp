@@ -500,14 +500,24 @@ bool BluetoothHAL::disconnectDevice(const QString& deviceAddress) {
     return false;
   }
 
-  device.asyncCall("Disconnect");
+  // The outcome is reported when BlueZ answers. Until then the device is still connected.
+  QDBusPendingCall pendingCall = device.asyncCall("Disconnect");
+  QDBusPendingCallWatcher* watcher = new QDBusPendingCallWatcher(pendingCall, this);
 
-  if (d->connectedDevice == deviceAddress) {
-    d->connectedDevice.clear();
-  }
-
-  emit deviceDisconnected(deviceAddress);
-  qDebug() << "Device disconnected:" << deviceAddress;
+  connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, deviceAddress, watcher]() {
+    QDBusPendingReply<> reply = *watcher;
+    if (reply.isError()) {
+      qWarning() << "Failed to disconnect device:" << reply.error().message();
+      emit disconnectionFailed(deviceAddress, reply.error().message());
+    } else {
+      if (d->connectedDevice == deviceAddress) {
+        d->connectedDevice.clear();
+      }
+      qDebug() << "Device disconnected:" << deviceAddress;
+      emit deviceDisconnected(deviceAddress);
+    }
+    watcher->deleteLater();
+  });
 
   return true;
 }

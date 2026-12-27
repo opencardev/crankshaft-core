@@ -109,6 +109,7 @@ class BluetoothHAL : public QObject {
   void deviceDisconnected(const QString& address);
   void pairingFailed(const QString& address, const QString& error);
   void connectionFailed(const QString& address, const QString& error);
+  void disconnectionFailed(const QString& address, const QString& error);
   void errorOccurred(const QString& error);
 
  private slots:
