@@ -208,6 +208,10 @@ AudioStreamFormat audioStreamFormat(AAudioStreamRole role) {
   return {format->sampleRate, format->channels};
 }
 
+bool audioStreamDuckable(AAudioStreamRole role) {
+  return role == AAudioStreamRole::MEDIA || role == AAudioStreamRole::SYSTEM_AUDIO;
+}
+
 void AudioRouter::applyStoredState() {
   const auto& config = ConfigService::instance();
   m_volume.store(audio_math::clampPercent(
@@ -364,7 +368,7 @@ bool AudioRouter::routeAudioFrame(AAudioStreamRole role, const QByteArray& audio
   }
   const bool guidanceActive = nowMs < m_guidanceActiveUntilMs.load();
   const bool duckThisStream =
-      role != AAudioStreamRole::GUIDANCE && m_duckingEnabled.load() && guidanceActive;
+      audioStreamDuckable(role) && m_duckingEnabled.load() && guidanceActive;
   const double duck = audio_math::duckingGain(duckThisStream, kDefaultDuckPercent);
 
   // Balance and ducking are both linear, so applying them per source before
@@ -383,8 +387,16 @@ bool AudioRouter::routeAudioFrame(AAudioStreamRole role, const QByteArray& audio
 
   const QString stream = QString::fromLatin1(format->name);
   if (!m_mediaPipeline->pushAudioData(stream, stereo)) {
-    Logger::instance().error(QStringLiteral("[AudioRouter] Failed to push audio data to pipeline"));
+    // Frames arrive many times a second, so one failure is logged, not every frame.
+    if (!m_pushFailing.exchange(true)) {
+      Logger::instance().error(QStringLiteral(
+          "[AudioRouter] Failed to push audio data to pipeline; further failures are not logged "
+          "until pushes succeed again"));
+    }
     return false;
+  }
+  if (m_pushFailing.exchange(false)) {
+    Logger::instance().info(QStringLiteral("[AudioRouter] Audio pushes to pipeline succeeding again"));
   }
 
   emit frameRouted(stream, format->sampleRate, 2, stereo);
@@ -407,8 +419,10 @@ bool AudioRouter::setOutputDevice(const QString& id) {
   }
 
   // The choice is kept even if the sink cannot be opened now, so it is applied again
-  // when the output next appears in a listing.
+  // when the output next appears in a listing. An explicit choice replaces any
+  // automatic Bluetooth selection.
   m_preferredOutput = id;
+  m_autoOutput.clear();
   schedulePersist();
   const bool applied = applyOutput(id);
   emit outputsChanged();
@@ -417,6 +431,12 @@ bool AudioRouter::setOutputDevice(const QString& id) {
 
 bool AudioRouter::setBluetoothAutoSelect(bool enabled) {
   m_bluetoothAutoSelect = enabled;
+  // Turning it off ends an automatic choice straight away, so the saved choice applies.
+  if (!enabled && !m_autoOutput.isEmpty()) {
+    m_autoOutput.clear();
+    reconcileOutput();
+    emit outputsChanged();
+  }
   schedulePersist();
   return true;
 }
@@ -454,11 +474,15 @@ bool AudioRouter::applyOutput(const QString& id) {
 }
 
 void AudioRouter::reconcileOutput() {
-  // Use the chosen output while it is present. Otherwise play on the system default,
-  // keeping the choice so it applies again when the output returns.
-  const bool preferredPresent = m_preferredOutput.isEmpty() || hasOutput(m_preferredOutput);
-  const QString target = preferredPresent ? m_preferredOutput : QString();
-  if (target == activeOutput()) {
+  // Play on the automatic or chosen output while it is listed. Otherwise play on the
+  // system default, keeping the choice so it applies again when the output returns.
+  if (!m_mediaPipeline) {
+    return;
+  }
+  AudioHAL* audioHal = m_mediaPipeline->audioHAL();
+  const QString target = chooseOutput(m_preferredOutput, m_autoOutput, m_outputs);
+  // A sink left degraded by a failed restore is retried even when the target is unchanged.
+  if (target == audioHal->outputDevice() && !audioHal->isSinkDegraded()) {
     return;
   }
   applyOutput(target);
@@ -493,17 +517,19 @@ void AudioRouter::onSinkListFinished() {
     Logger::instance().debug(QStringLiteral("[AudioRouter] Could not list audio outputs: %1")
                                  .arg(QString::fromUtf8(m_listProcess->readAllStandardError())
                                           .trimmed()));
+    // A failed listing says nothing about the devices, so keep the last good listing and
+    // the sink in use. Treating it as "no outputs" would move audio to the default and back.
+    return;
   }
 
-  // A failed listing means no outputs are visible, so the sink falls back to the default.
-  const QList<AudioOutput> found =
-      listed ? parsePactlSinks(m_listProcess->readAllStandardOutput()) : QList<AudioOutput>();
+  applyOutputListing(parsePactlSinks(m_listProcess->readAllStandardOutput()));
+}
+
+void AudioRouter::applyOutputListing(const QList<AudioOutput>& found) {
   // The first listing is the startup state. A speaker already connected then must not
   // override the saved output, so only Bluetooth outputs that appear later count.
-  const bool startupListing = listed && !m_outputsListed;
-  if (listed) {
-    m_outputsListed = true;
-  }
+  const bool startupListing = !m_outputsListed;
+  m_outputsListed = true;
   if (sameOutputs(found, m_outputs)) {
     return;
   }
@@ -513,13 +539,17 @@ void AudioRouter::onSinkListFinished() {
   m_outputs = found;
   Logger::instance().info(QStringLiteral("[AudioRouter] Audio outputs changed: %1 found")
                               .arg(static_cast<qlonglong>(m_outputs.size())));
-  if (m_bluetoothAutoSelect && !arrived.isEmpty() &&
-      m_preferredOutput != arrived.first().id) {
+
+  // An automatic Bluetooth choice lasts only while its speaker is listed. It is not saved,
+  // so the user's own choice applies again once the speaker is gone.
+  if (!m_autoOutput.isEmpty() && !hasOutput(m_autoOutput)) {
+    m_autoOutput.clear();
+  }
+  if (m_bluetoothAutoSelect && !arrived.isEmpty()) {
     Logger::instance().info(QStringLiteral("[AudioRouter] Bluetooth output connected, "
                                           "selecting %1")
                                 .arg(arrived.first().id));
-    m_preferredOutput = arrived.first().id;
-    schedulePersist();
+    m_autoOutput = arrived.first().id;
   }
   reconcileOutput();
   emit outputsChanged();

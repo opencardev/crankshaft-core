@@ -44,6 +44,22 @@ QList<AudioOutput> newBluetoothOutputs(const QList<AudioOutput>& found,
   return arrived;
 }
 
+QString chooseOutput(const QString& userChoice, const QString& autoChoice,
+                     const QList<AudioOutput>& listed) {
+  const auto isListed = [&listed](const QString& id) {
+    return std::any_of(listed.cbegin(), listed.cend(),
+                       [&id](const AudioOutput& output) { return output.id == id; });
+  };
+
+  if (!autoChoice.isEmpty() && isListed(autoChoice)) {
+    return autoChoice;
+  }
+  if (userChoice.isEmpty() || isListed(userChoice)) {
+    return userChoice;
+  }
+  return QString();
+}
+
 QList<AudioOutput> parsePactlSinks(const QByteArray& json) {
   QList<AudioOutput> outputs;
 

@@ -218,6 +218,16 @@ class BluetoothManager : public QObject {
   void deviceDisconnected(const QString& address);
 
   /**
+   * @brief Emitted when BlueZ refused or failed a connection the caller asked for
+   */
+  void connectionFailed(const QString& address, const QString& error);
+
+  /**
+   * @brief Emitted when BlueZ failed a disconnect, so the device is still connected
+   */
+  void disconnectionFailed(const QString& address, const QString& error);
+
+  /**
    * @brief Emitted when audio profile is connected
    */
   void audioConnected(const QString& address, AudioProfile profile);

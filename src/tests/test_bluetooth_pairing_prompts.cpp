@@ -68,6 +68,9 @@ TEST(BluetoothPairingPromptsTest, PasskeyIsOneToSixDigitsNoGreaterThan999999) {
   EXPECT_FALSE(PairingPromptQueue::isValidAnswer(PairingPromptKind::Passkey, QStringLiteral("12a4")));
   EXPECT_FALSE(PairingPromptQueue::isValidAnswer(PairingPromptKind::Passkey, QStringLiteral("-1")));
   EXPECT_FALSE(PairingPromptQueue::isValidAnswer(PairingPromptKind::Passkey, QStringLiteral(" 12")));
+  // A regex '$' would accept these; the answer must be digits only.
+  EXPECT_FALSE(PairingPromptQueue::isValidAnswer(PairingPromptKind::Passkey, QStringLiteral("123456\n")));
+  EXPECT_FALSE(PairingPromptQueue::isValidAnswer(PairingPromptKind::Passkey, QStringLiteral("12\n")));
 }
 
 TEST(BluetoothPairingPromptsTest, ConfirmTakesNoAnswerText) {

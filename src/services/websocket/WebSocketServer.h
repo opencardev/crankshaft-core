@@ -25,11 +25,16 @@
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QSslConfiguration>
 #include <QSet>
 #include <QTimer>
+#include <QVariantMap>
 #include <QWebSocket>
 #include <QWebSocketServer>
+
+#include "../../hal/wireless/BluetoothPairingPrompts.h"
+#include "BluetoothRequestTracker.h"
 
 // Forward declarations
 class BluetoothManager;
@@ -260,6 +265,39 @@ class WebSocketServer : public QObject {
       -> ClientHelloDecision;
   [[nodiscard]] static auto clientHelloDecisionError(ClientHelloDecision decision) -> QString;
 
+  /// One audio/* publish after parsing. Only the field the topic names is set.
+  struct AudioCommand {
+    QString topic;
+    int intValue{0};        ///< audio/volume/set, audio/balance/set
+    bool boolValue{false};  ///< audio/mute/set, audio/ducking/set, audio/bluetooth_auto_select/set
+    QString device;         ///< audio/output/set; empty selects the system default
+  };
+
+  /**
+   * @brief Parse and type-check an audio/* publish, before any value reaches the router.
+   * @param reason On failure, the rejection code to send: invalid_payload or unknown_audio_topic.
+   * @return true if the topic is known and its payload has the right types.
+   */
+  [[nodiscard]] static auto parseAudioCommand(const QString& topic, const QVariantMap& payload,
+                                              AudioCommand& command, QString& reason) -> bool;
+
+  /// One bluetooth/pairing/respond after parsing.
+  struct PairingResponseRequest {
+    QString id;
+    bool accepted{false};
+    QString answer;  ///< Never logged
+  };
+
+  /**
+   * @brief Type-check a bluetooth/pairing/respond payload.
+   * @return true if id is a non-empty string and accept is a boolean. The answer is optional.
+   */
+  [[nodiscard]] static auto parsePairingResponse(const QVariantMap& payload,
+                                                 PairingResponseRequest& request) -> bool;
+
+  /// Rejection code for a pairing response the agent did not accept; empty when answered.
+  [[nodiscard]] static auto pairingResponseReason(PairingResponse response) -> QString;
+
   /**
    * @brief Inject service manager for event relay
    * @param serviceManager Pointer to application ServiceManager
@@ -337,13 +375,19 @@ class WebSocketServer : public QObject {
   void handleAudioPublish(const QString& topic, const QVariantMap& payload);
   /// Send the current audio state to one client (used on subscribe to audio/state)
   void sendAudioStateTo(QWebSocket* client) const;
-  /// Forward pairing events from the Bluetooth manager to clients (connected once per manager)
+  /// Forward pairing, connection and disconnection outcomes from the Bluetooth manager to clients.
+  /// Connects once per manager: calling it again for the same manager does nothing.
   void connectBluetoothPairingSignals(BluetoothManager* manager);
   /// Handle bluetooth/pairing/respond: the user's answer to a pairing prompt
   void handlePairingResponse(BluetoothManager* manager, const QVariantMap& payload);
   /// Broadcast the outcome of a pairing: the name is shown, or the error when it failed
   void broadcastPairResult(const QString& address, const QString& name, bool success,
                            const QString& error);
+  /// Broadcast the outcome of a connect request, once BlueZ has answered
+  void broadcastConnectResult(const QString& address, const QString& name, bool success,
+                              const QString& error);
+  /// Broadcast the outcome of a disconnect, whether requested by a client or by the device
+  void broadcastDisconnectResult(const QString& address, bool success, const QString& error);
   /// Handle localhost-only admin API requests from provisioning UI
   void handleAdminApiRequest(QWebSocket* client, const QJsonObject& request);
   /// Route service command to appropriate service handler
@@ -392,9 +436,10 @@ class WebSocketServer : public QObject {
   qint64 m_lastVideoFrameBroadcastMs{0};
   QTimer m_scanTimeoutTimer;
   BluetoothManager* m_cachedBluetoothManager{nullptr};
-  BluetoothManager* m_pairingSignalsManager{nullptr};
-  // Device names for pairings in progress, by address, so results can show the name.
-  QHash<QString, QString> m_pendingPairNames;
+  QPointer<BluetoothManager> m_pairingSignalsManager;
+  // Pairings and connections waiting for BlueZ to answer. Each result is sent when BlueZ answers.
+  BluetoothRequestTracker m_pairRequests;
+  BluetoothRequestTracker m_connectRequests;
   int m_videoFrameIntervalMs{66};
   quint64 m_videoFrameSequence{0};
   quint64 m_h264BroadcastCount{0};

@@ -52,3 +52,13 @@ QList<AudioOutput> parsePactlSinks(const QByteArray& json);
  */
 QList<AudioOutput> newBluetoothOutputs(const QList<AudioOutput>& found,
                                        const QList<AudioOutput>& previous);
+
+/**
+ * @brief The output to play on, given the current listing.
+ *
+ * The Bluetooth output chosen automatically for this session wins while it is listed.
+ * Otherwise the user's saved choice is used while it is listed. Otherwise the system
+ * default (an empty id) is used. Empty ids mean the system default.
+ */
+QString chooseOutput(const QString& userChoice, const QString& autoChoice,
+                     const QList<AudioOutput>& listed);

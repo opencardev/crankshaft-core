@@ -63,6 +63,8 @@ class BluetoothManagerBackend : public QObject {
   void deviceUnpaired(const QString& address);
   void deviceConnected(const QString& address);
   void deviceDisconnected(const QString& address);
+  void connectionFailed(const QString& address, const QString& error);
+  void disconnectionFailed(const QString& address, const QString& error);
   void audioConnected(const QString& address, BluetoothManager::AudioProfile profile);
   void audioDisconnected(const QString& address, BluetoothManager::AudioProfile profile);
   void errorOccurred(const QString& error);

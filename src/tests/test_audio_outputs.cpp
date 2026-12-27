@@ -123,3 +123,43 @@ TEST(AudioOutputsTest, DisconnectedBluetoothSinkIsNotReported) {
 
   EXPECT_TRUE(newBluetoothOutputs({}, previous).isEmpty());
 }
+
+TEST(AudioOutputsTest, AutoChoiceWinsWhileListedOverTheSavedChoice) {
+  const QList<AudioOutput> listed = {
+      AudioOutput{QStringLiteral("alsa_output.hdmi"), QStringLiteral("HDMI"), false},
+      AudioOutput{QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"), QStringLiteral("Car Speaker"),
+                  true}};
+
+  EXPECT_EQ(chooseOutput(QStringLiteral("alsa_output.hdmi"),
+                         QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"), listed),
+            QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"));
+}
+
+TEST(AudioOutputsTest, SavedChoiceReturnsWhenAutoChoiceIsGone) {
+  const QList<AudioOutput> listed = {
+      AudioOutput{QStringLiteral("alsa_output.hdmi"), QStringLiteral("HDMI"), false}};
+
+  EXPECT_EQ(chooseOutput(QStringLiteral("alsa_output.hdmi"),
+                         QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"), listed),
+            QStringLiteral("alsa_output.hdmi"));
+}
+
+TEST(AudioOutputsTest, MissingSavedChoiceFallsBackToSystemDefault) {
+  const QList<AudioOutput> listed = {
+      AudioOutput{QStringLiteral("alsa_output.usb_dac"), QStringLiteral("USB DAC"), false}};
+
+  EXPECT_TRUE(chooseOutput(QStringLiteral("alsa_output.hdmi"), QString(), listed).isEmpty());
+}
+
+TEST(AudioOutputsTest, DefaultChoiceWithNoAutoChoiceIsSystemDefault) {
+  EXPECT_TRUE(chooseOutput(QString(), QString(), {}).isEmpty());
+}
+
+TEST(AudioOutputsTest, AutoChoiceWithDefaultSavedChoiceIsUsed) {
+  const QList<AudioOutput> listed = {
+      AudioOutput{QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"), QStringLiteral("Car Speaker"),
+                  true}};
+
+  EXPECT_EQ(chooseOutput(QString(), QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"), listed),
+            QStringLiteral("bluez_output.AA_BB_CC_DD_EE_FF.1"));
+}

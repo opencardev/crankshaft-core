@@ -49,6 +49,7 @@ class AudioHAL::AudioHALPrivate {
   QHash<QString, GstElement*> sources;
 
   QString outputDevice;  // empty = system default sink
+  bool sinkDegraded = false;  // true when only a null sink could be put in place
   int currentVolume = 50;
   bool isMuted = false;
 
@@ -285,7 +286,7 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
     return false;
   }
 
-  if (sinkName == d->outputDevice) {
+  if (sinkName == d->outputDevice && !d->sinkDegraded) {
     return true;
   }
 
@@ -294,8 +295,9 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
   // created later, when playback starts, so a missing device is caught by the
   // router's listing check, not here.
   auto replaceSink = [this](const char* factoryName, const QString& device) -> bool {
+    // Timeout 0 reads the current state without waiting on a transition in progress.
     GstState previous = GST_STATE_NULL;
-    gst_element_get_state(d->pipeline, &previous, nullptr, GST_CLOCK_TIME_NONE);
+    gst_element_get_state(d->pipeline, &previous, nullptr, 0);
     gst_element_set_state(d->pipeline, GST_STATE_NULL);
 
     if (d->sink) {
@@ -310,6 +312,10 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
     } else {
       if (!device.isEmpty()) {
         g_object_set(G_OBJECT(sink), "device", device.toUtf8().constData(), nullptr);
+      }
+      if (qstrcmp(factoryName, "fakesink") == 0) {
+        // Discarding audio in real time keeps the pipeline clock running like a real sink.
+        g_object_set(G_OBJECT(sink), "sync", TRUE, nullptr);
       }
       gst_bin_add(GST_BIN(d->pipeline), sink);
 
@@ -332,6 +338,7 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
 
   if (!sinkName.isEmpty() && replaceSink("pulsesink", sinkName)) {
     d->outputDevice = sinkName;
+    d->sinkDegraded = false;
     qDebug() << "Audio output set to" << sinkName;
     return true;
   }
@@ -342,14 +349,22 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
 
   const bool restored = replaceSink("autoaudiosink", QString());
   if (!restored) {
-    qCritical() << "Failed to restore the default audio output";
+    // Never leave the pipeline without a sink: a null sink keeps the sources flowing.
+    qCritical() << "Failed to restore the default audio output; audio is discarded until a "
+                   "later output change succeeds";
+    replaceSink("fakesink", QString());
   }
+  d->sinkDegraded = !restored;
   d->outputDevice.clear();
   return sinkName.isEmpty() && restored;
 }
 
 QString AudioHAL::outputDevice() const {
   return d->outputDevice;
+}
+
+bool AudioHAL::isSinkDegraded() const {
+  return d->sinkDegraded;
 }
 
 bool AudioHAL::startStream(const QString& streamName, int sampleRate, int channels) {

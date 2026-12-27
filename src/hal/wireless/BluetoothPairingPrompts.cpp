@@ -102,9 +102,14 @@ auto PairingPromptQueue::isValidAnswer(PairingPromptKind kind, const QString& an
         return ch.unicode() >= 0x20 && ch.unicode() <= 0x7E;
       });
     case PairingPromptKind::Passkey: {
-      static const QRegularExpression kDigits(
-          QStringLiteral("^[0-9]{1,%1}$").arg(kMaxPasskeyDigits));
-      return kDigits.match(answer).hasMatch() && answer.toUInt() <= 999999U;
+      // Checked character by character: a regex '$' also matches before a trailing newline.
+      if (answer.isEmpty() || answer.size() > kMaxPasskeyDigits) {
+        return false;
+      }
+      const bool allDigits = std::all_of(answer.cbegin(), answer.cend(), [](QChar ch) {
+        return ch.unicode() >= '0' && ch.unicode() <= '9';
+      });
+      return allDigits && answer.toUInt() <= 999999U;
     }
   }
   return false;

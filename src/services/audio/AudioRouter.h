@@ -60,6 +60,14 @@ struct AudioStreamFormat {
 auto audioStreamFormat(AAudioStreamRole role) -> AudioStreamFormat;
 
 /**
+ * @brief Whether a stream is reduced while guidance is active.
+ *
+ * Only media and system audio duck. Guidance is what ducking yields to, and a phone call
+ * must stay audible while guidance speaks.
+ */
+auto audioStreamDuckable(AAudioStreamRole role) -> bool;
+
+/**
  * @brief Core-owned audio output for Android Auto channels and user controls.
  *
  * Core is the only process that plays audio. Each Android Auto channel is pushed
@@ -105,6 +113,14 @@ class AudioRouter : public QObject {
   [[nodiscard]] auto hasOutput(const QString& id) const -> bool;
 
   /**
+   * @brief Apply one successful sink listing: update the outputs and choose the sink.
+   *
+   * Called for every listing that pactl completes. Public so the selection rules can be
+   * driven directly in tests, without a running sound server.
+   */
+  auto applyOutputListing(const QList<AudioOutput>& found) -> void;
+
+  /**
    * @brief Choose the output for all audio. An empty id selects the system default.
    *
    * Applies to everything the pipeline plays, so every source follows the choice.
@@ -124,7 +140,8 @@ class AudioRouter : public QObject {
    * @brief Switch to a Bluetooth output when its speaker connects. On by default.
    *
    * Only a speaker that connects after startup is switched to. A speaker already
-   * connected at startup does not override the saved output.
+   * connected at startup does not override the saved output. The switch lasts while the
+   * speaker stays connected, and it is not saved: the user's choice is kept as it was.
    */
   auto setBluetoothAutoSelect(bool enabled) -> bool;
   [[nodiscard]] auto bluetoothAutoSelect() const -> bool;
@@ -200,7 +217,10 @@ class AudioRouter : public QObject {
 
   // Written on the main thread only (startup, WebSocket commands and the poll timer).
   QList<AudioOutput> m_outputs;
+  // The user's saved choice. Empty means the system default.
   QString m_preferredOutput;
+  // The Bluetooth output picked automatically while its speaker is connected. Not saved.
+  QString m_autoOutput;
   bool m_bluetoothAutoSelect = true;
   // The first successful listing is the startup state, not a connection event.
   bool m_outputsListed = false;
@@ -215,6 +235,8 @@ class AudioRouter : public QObject {
   std::atomic<int> m_balance{0};
   std::atomic<bool> m_duckingEnabled{true};
   std::atomic<qint64> m_guidanceActiveUntilMs{0};
+  // True while pushes to the pipeline fail. Only the first failure of a run is logged.
+  std::atomic<bool> m_pushFailing{false};
 
   // Media and system audio stay ducked this long after the last guidance frame.
   static constexpr qint64 kGuidanceHoldMs = 1000;
