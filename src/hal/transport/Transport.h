@@ -144,6 +144,18 @@ class Transport : public QObject {
    */
   virtual QVariant getConfiguration(const QString& key) const = 0;
 
+  /**
+   * @brief Wait up to timeoutMs for data to arrive
+   * @return true if data can be read now
+   *
+   * The default does not block: it reports only data that is already buffered.
+   * Transports that receive asynchronously override it to block.
+   */
+  virtual bool waitForData(int timeoutMs) {
+    Q_UNUSED(timeoutMs);
+    return bytesAvailable() > 0;
+  }
+
  signals:
   /**
    * @brief Emitted when data is received

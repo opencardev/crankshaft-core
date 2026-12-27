@@ -119,6 +119,11 @@ set(CORE_SOURCES
   # Transport Layer
   hal/transport/Transport.cpp
   hal/transport/UARTTransport.cpp
+  hal/transport/TcpTransport.cpp
+
+  # OBD Adapter Link (ELM327 text protocol over any transport)
+  hal/obd/Elm327Framer.cpp
+  hal/obd/Elm327Link.cpp
 
   # Functional Device Layer
   hal/functional/FunctionalDevice.cpp
