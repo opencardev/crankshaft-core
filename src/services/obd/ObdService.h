@@ -19,16 +19,20 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
 
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 #include "hal/obd/Elm327Link.h"
+#include "hal/obd/ObdDtc.h"
 #include "hal/obd/ObdMode01.h"
 
 class Transport;
@@ -81,11 +85,19 @@ class ObdService {
    */
   void stop();
 
+  /**
+   * @brief Queues a trouble-code read. The worker thread runs it and publishes obd/dtc/result.
+   * @return false if the worker is not running, so no result will follow
+   */
+  bool requestDtcs(DtcKind kind);
+
  private:
   void run();
+  void serveUntilStopped();
   bool bringUp();
   bool reconnect(const QString& reason);
-  bool waitFor(int delayMs);
+  bool serveDtcRequests();
+  bool waitFor(int delayMs, bool wakeForRequests);
   void publishState(const QString& state, const QString& reason);
   void publishReading(const ObdPidInfo& info, double value);
 
@@ -96,9 +108,11 @@ class ObdService {
   Publisher m_publish;
 
   std::thread m_thread;
+  std::atomic<bool> m_running{false};
   std::mutex m_mutex;
   std::condition_variable m_wake;
   bool m_stopRequested = false;
+  std::deque<DtcKind> m_dtcRequests;  // Guarded by m_mutex
 
   // Last state published, so obd/state is sent only when it changes. Written by the worker
   // thread, and by stop() after the worker has been joined.
@@ -106,6 +120,15 @@ class ObdService {
   QString m_lastReason;
   qint64 m_lastGoodMs = 0;
 };
+
+/**
+ * @brief The obd/dtc/result payload: the kind name, the codes, a count, a reason, and a timestamp
+ *
+ * An empty reason means the read succeeded. A failed read always has a reason. The kind name
+ * is taken as text so that a request with an unknown kind can be answered in the same shape.
+ */
+QVariantMap obdDtcResultPayload(const QString& kindName, const QStringList& codes,
+                                const QString& reason);
 
 /**
  * @brief Builds and starts the OBD service from core.obd.* configuration

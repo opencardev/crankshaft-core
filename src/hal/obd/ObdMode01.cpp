@@ -136,3 +136,17 @@ ObdPidValue ObdPidReader::read(quint8 pid) {
   }
   return failed(QStringLiteral("no_matching_reply"));
 }
+
+ObdDtcResult ObdPidReader::readDtcs(DtcKind kind) {
+  const QString command = kind == DtcKind::Stored ? QStringLiteral("03") : QStringLiteral("07");
+  const ElmReply reply = m_link.exchange(command, m_init.timeoutMs);
+  if (reply.status == ElmStatus::NoData) {
+    return {true, {}, QString(), false};
+  }
+  if (reply.status != ElmStatus::Ok) {
+    // An empty reason would read as success, so a failure always carries one.
+    const QString reason = reply.reason.isEmpty() ? QStringLiteral("no_reply") : reply.reason;
+    return {false, {}, reason, reply.status == ElmStatus::TransportError};
+  }
+  return decodeDtcReply(kind, reply.lines);
+}

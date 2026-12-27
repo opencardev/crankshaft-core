@@ -19,6 +19,8 @@
 
 #include "BluetoothHAL.h"
 
+#include "BlueZDBusTypes.h"
+
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -28,17 +30,9 @@
 #include <QDBusReply>
 #include <QDebug>
 
-// BlueZ DBus constants
-static const char* BLUEZ_SERVICE = "org.bluez";
-static const char* BLUEZ_ADAPTER_INTERFACE = "org.bluez.Adapter1";
-static const char* BLUEZ_DEVICE_INTERFACE = "org.bluez.Device1";
+// BlueZ DBus constants that only the HAL uses. The shared ones are in BlueZDBusTypes.h.
 static const char* BLUEZ_MEDIA_INTERFACE = "org.bluez.Media1";
 static const char* BLUEZ_MEDIA_PLAYER_INTERFACE = "org.bluez.MediaPlayer1";
-static const char* DBUS_PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties";
-static const char* DBUS_OBJECT_MANAGER_INTERFACE = "org.freedesktop.DBus.ObjectManager";
-
-using DBusInterfacePropertyMap = QMap<QString, QVariantMap>;
-using DBusManagedObjectMap = QMap<QDBusObjectPath, DBusInterfacePropertyMap>;
 
 class BluetoothHAL::BluetoothHALPrivate {
  public:
@@ -50,8 +44,7 @@ class BluetoothHAL::BluetoothHALPrivate {
   QString connectedDevice;
 
   BluetoothHALPrivate() : dbusConnection(QDBusConnection::systemBus()) {
-    qDBusRegisterMetaType<DBusInterfacePropertyMap>();
-    qDBusRegisterMetaType<DBusManagedObjectMap>();
+    registerBlueZDBusTypes();
   }
 
   auto findAdapter() -> bool;

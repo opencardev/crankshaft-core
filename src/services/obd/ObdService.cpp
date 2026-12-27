@@ -24,6 +24,7 @@
 
 #include <QDateTime>
 
+#include "hal/transport/BleTransport.h"
 #include "hal/transport/Transport.h"
 #include "hal/transport/UARTTransport.h"
 #include "services/config/ConfigService.h"
@@ -35,6 +36,7 @@ namespace {
 
 constexpr auto kAdapterFamily = "elm327";
 constexpr auto kTransportName = "usb";
+constexpr auto kBleTransportName = "ble";
 constexpr int kDefaultBaudRate = 38400;
 constexpr int kDefaultPollIntervalMs = 1000;
 constexpr int kDefaultStaleAfterMs = 5000;
@@ -69,7 +71,23 @@ bool ObdService::start() {
     return false;
   }
   publishState(QStringLiteral("connecting"), QString());
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_running = true;
+  }
   m_thread = std::thread([this] { run(); });
+  return true;
+}
+
+bool ObdService::requestDtcs(DtcKind kind) {
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_running || m_stopRequested) {
+      return false;
+    }
+    m_dtcRequests.push_back(kind);
+  }
+  m_wake.notify_all();
   return true;
 }
 
@@ -89,11 +107,31 @@ void ObdService::stop() {
 }
 
 void ObdService::run() {
+  serveUntilStopped();
+
+  // Requests that arrive after the worker ends get a result, so no request is dropped.
+  std::deque<DtcKind> pending;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_running = false;
+    pending.swap(m_dtcRequests);
+  }
+  for (const DtcKind kind : pending) {
+    m_publish(QStringLiteral("obd/dtc/result"),
+              obdDtcResultPayload(dtcKindName(kind), {}, QStringLiteral("obd_not_running")));
+  }
+}
+
+void ObdService::serveUntilStopped() {
   if (!bringUp()) {
     return;
   }
 
   while (true) {
+    if (!serveDtcRequests()) {
+      return;
+    }
+
     for (const quint8 pid : obdSpikePids()) {
       {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -126,10 +164,35 @@ void ObdService::run() {
       publishState(QStringLiteral("stale"), QStringLiteral("no_fresh_reading"));
     }
 
-    if (!waitFor(m_options.pollIntervalMs)) {
+    if (!waitFor(m_options.pollIntervalMs, true)) {
       return;
     }
   }
+}
+
+// Runs the queued trouble-code reads on the worker, so the link is used by one thread only.
+// Returns false when the worker must end: a stop was requested, or the link was lost and the
+// reconnect attempts ran out.
+bool ObdService::serveDtcRequests() {
+  std::deque<DtcKind> pending;
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    pending.swap(m_dtcRequests);
+  }
+  for (const DtcKind kind : pending) {
+    const ObdDtcResult result = m_reader->readDtcs(kind);
+    if (result.ok) {
+      m_publish(QStringLiteral("obd/dtc/result"),
+                obdDtcResultPayload(dtcKindName(kind), result.codes, QString()));
+      continue;
+    }
+    m_publish(QStringLiteral("obd/dtc/result"),
+              obdDtcResultPayload(dtcKindName(kind), {}, result.reason));
+    if (result.linkLost && !reconnect(result.reason)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Initialises the adapter. A lost link is retried, and any other failure is terminal: an
@@ -160,7 +223,7 @@ bool ObdService::reconnect(const QString& reason) {
     for (int doubling = 1; doubling < attempt && delayMs < kMaxBackoffMs; ++doubling) {
       delayMs *= 2;
     }
-    if (!waitFor(static_cast<int>(std::min<qint64>(delayMs, kMaxBackoffMs)))) {
+    if (!waitFor(static_cast<int>(std::min<qint64>(delayMs, kMaxBackoffMs)), false)) {
       return false;
     }
 
@@ -186,11 +249,25 @@ bool ObdService::reconnect(const QString& reason) {
   return false;
 }
 
-// Sleeps for delayMs unless a stop is requested first. Returns false if stop was requested.
-bool ObdService::waitFor(int delayMs) {
+// Sleeps for delayMs. It ends early on a stop, or on a queued trouble-code read when
+// wakeForRequests is set. Returns false if a stop was requested.
+bool ObdService::waitFor(int delayMs, bool wakeForRequests) {
   std::unique_lock<std::mutex> lock(m_mutex);
-  return !m_wake.wait_for(lock, std::chrono::milliseconds(delayMs),
-                          [this] { return m_stopRequested; });
+  m_wake.wait_for(lock, std::chrono::milliseconds(delayMs), [this, wakeForRequests] {
+    return m_stopRequested || (wakeForRequests && !m_dtcRequests.empty());
+  });
+  return !m_stopRequested;
+}
+
+QVariantMap obdDtcResultPayload(const QString& kindName, const QStringList& codes,
+                                const QString& reason) {
+  QVariantMap payload;
+  payload.insert(QStringLiteral("kind"), kindName);
+  payload.insert(QStringLiteral("codes"), codes);
+  payload.insert(QStringLiteral("count"), static_cast<int>(codes.size()));
+  payload.insert(QStringLiteral("reason"), reason);
+  payload.insert(QStringLiteral("timestampMs"), QDateTime::currentMSecsSinceEpoch());
+  return payload;
 }
 
 void ObdService::publishState(const QString& state, const QString& reason) {
@@ -248,9 +325,6 @@ std::unique_ptr<ObdService> startObdServiceFromConfig() {
   if (adapter != QLatin1String(kAdapterFamily)) {
     return refuseStart(QStringLiteral("family_not_implemented (%1)").arg(adapter));
   }
-  if (transport != QLatin1String(kTransportName)) {
-    return refuseStart(QStringLiteral("transport_not_implemented (%1)").arg(transport));
-  }
   if (device.isEmpty()) {
     return refuseStart(QStringLiteral("device_missing"));
   }
@@ -269,10 +343,22 @@ std::unique_ptr<ObdService> startObdServiceFromConfig() {
     return refuseStart(QStringLiteral("invalid_timing"));
   }
 
-  auto port = std::make_unique<UARTTransport>(device);
-  const int baudRate = config.get(QStringLiteral("core.obd.baud_rate"), kDefaultBaudRate).toInt();
-  if (!port->configure(QStringLiteral("baudRate"), baudRate)) {
-    return refuseStart(QStringLiteral("invalid_baud_rate (%1)").arg(baudRate));
+  std::unique_ptr<Transport> port;
+  if (transport == QLatin1String(kTransportName)) {
+    auto uart = std::make_unique<UARTTransport>(device);
+    const int baudRate = config.get(QStringLiteral("core.obd.baud_rate"), kDefaultBaudRate).toInt();
+    if (!uart->configure(QStringLiteral("baudRate"), baudRate)) {
+      return refuseStart(QStringLiteral("invalid_baud_rate (%1)").arg(baudRate));
+    }
+    port = std::move(uart);
+  } else if (transport == QLatin1String(kBleTransportName)) {
+    // The device is the BLE address. The GATT UUIDs and write mode come from the profile.
+    const ObdBleLayout& ble = selected.profile.ble;
+    port = std::make_unique<BleTransport>(
+        BleGattTarget{device, ble.serviceUuid, ble.writeUuid, ble.notifyUuid,
+                      ble.writeMode == QLatin1String("without_response")});
+  } else {
+    return refuseStart(QStringLiteral("transport_not_implemented (%1)").arg(transport));
   }
 
   auto service = std::make_unique<ObdService>(

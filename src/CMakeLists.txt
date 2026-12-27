@@ -127,6 +127,8 @@ set(CORE_SOURCES
   hal/obd/Elm327Framer.cpp
   hal/obd/Elm327Link.cpp
   hal/obd/ObdMode01.cpp
+  hal/obd/ObdDtc.cpp
+  hal/transport/BleTransport.cpp
 
   # Functional Device Layer
   hal/functional/FunctionalDevice.cpp

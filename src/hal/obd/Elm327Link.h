@@ -70,9 +70,10 @@ class Elm327Link {
   /**
    * @brief True if the normalised command is on the read-only allowlist
    *
-   * Allowed: a fixed set of setup and identification AT commands, and mode 01 PID
-   * requests (01 followed by two hex digits). Everything else is refused, including
-   * programmable-parameter, protocol, header, pin and mode-switch commands.
+   * Allowed: a fixed set of setup and identification AT commands, mode 01 PID requests
+   * (01 followed by two hex digits), and the trouble-code reads 03 and 07. Everything else
+   * is refused, including mode 04 (clear codes), programmable-parameter, protocol, header,
+   * pin and mode-switch commands.
    */
   static bool isAllowed(const QString& normalised);
 

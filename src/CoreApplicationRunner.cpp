@@ -267,6 +267,7 @@ int runCoreApplication(int argc, char* argv[], const CoreBuildInfo& buildInfo) {
 
   // Declared after webSocketService, so it is destroyed first and stops before the server.
   std::unique_ptr<ObdService> obdService = startObdServiceFromConfig();
+  webSocketService.setObdService(obdService.get());
 
   auto& eventBus = EventBus::instance();
   QObject::connect(&eventBus, &EventBus::messagePublished, &app,

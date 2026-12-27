@@ -40,6 +40,10 @@ const QStringList kSetupCommands = {
 // Mode 01 request: 01 followed by a two-digit PID, for example 010D or 0142.
 const QRegularExpression kPidRequest(QStringLiteral("^01[0-9A-F]{2}$"));
 
+// Trouble-code reads: 03 for stored codes and 07 for pending codes. Both only read. Mode 04
+// clears codes, so it is not matched here and stays refused.
+const QRegularExpression kDtcRequest(QStringLiteral("^0[37]$"));
+
 // Error replies from the ELM327 datasheet, p.91-93. "NO DATA" is handled separately.
 const QStringList kErrorReplies = {
     QStringLiteral("?"),
@@ -85,7 +89,7 @@ bool Elm327Link::isAllowed(const QString& normalised) {
   if (kSetupCommands.contains(normalised)) {
     return true;
   }
-  return kPidRequest.match(normalised).hasMatch();
+  return kPidRequest.match(normalised).hasMatch() || kDtcRequest.match(normalised).hasMatch();
 }
 
 ElmReply Elm327Link::exchange(const QString& command, int timeoutMs) {

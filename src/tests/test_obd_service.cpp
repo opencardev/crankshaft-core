@@ -81,8 +81,15 @@ class Captured {
         m_states.append(payload);
       } else if (topic == QLatin1String("obd/pid")) {
         m_readings.append(payload);
+      } else if (topic == QLatin1String("obd/dtc/result")) {
+        m_dtcResults.append(payload);
       }
     };
+  }
+
+  QList<QVariantMap> dtcResults() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_dtcResults;
   }
 
   QList<QVariantMap> states() const {
@@ -121,6 +128,7 @@ class Captured {
   mutable std::mutex m_mutex;
   QList<QVariantMap> m_states;
   QList<QVariantMap> m_readings;
+  QList<QVariantMap> m_dtcResults;
 };
 
 bool waitUntil(const std::function<bool()>& done, int timeoutMs) {
@@ -303,6 +311,73 @@ TEST(ObdServiceTest, ReadingsAreStaleOnceTheLastGoodOneIsOld) {
 
   // Only the one good reading was published. Nothing older is presented as current.
   EXPECT_EQ(captured.readings().size(), 1);
+}
+
+TEST(ObdServiceDtcTest, ARequestBeforeStartIsRefused) {
+  Captured captured;
+  ObdService service(std::make_unique<UARTTransport>(QStringLiteral("/dev/crankshaft-no-such-port")),
+                     testOptions(), captured.publisher());
+
+  EXPECT_FALSE(service.requestDtcs(DtcKind::Stored));
+  EXPECT_TRUE(captured.dtcResults().isEmpty());
+}
+
+TEST(ObdServiceDtcTest, AStoredReadIsPublishedFromTheWorker) {
+  PseudoTerminal terminal;
+  ASSERT_TRUE(terminal.valid());
+  QMap<QString, QString> replies = carAdapterReplies();
+  replies.insert(QStringLiteral("03"), QStringLiteral("4301330000"));
+  FakeAdapter adapter(terminal.masterFd(), replies);
+  Captured captured;
+
+  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), testOptions(),
+                     captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(service.requestDtcs(DtcKind::Stored));
+  ASSERT_TRUE(waitUntil([&captured] { return !captured.dtcResults().isEmpty(); }, kWaitMs));
+  service.stop();
+  adapter.stop();
+
+  const QVariantMap result = captured.dtcResults().first();
+  EXPECT_EQ(result.value(QStringLiteral("kind")).toString(), QStringLiteral("stored"));
+  EXPECT_EQ(result.value(QStringLiteral("codes")).toStringList(),
+            QStringList({QStringLiteral("P0133")}));
+  EXPECT_EQ(result.value(QStringLiteral("count")).toInt(), 1);
+  EXPECT_TRUE(result.value(QStringLiteral("reason")).toString().isEmpty());
+}
+
+TEST(ObdServiceDtcTest, AFailedReadIsPublishedWithAReason) {
+  PseudoTerminal terminal;
+  ASSERT_TRUE(terminal.valid());
+  FakeAdapter adapter(terminal.masterFd(), carAdapterReplies());  // No reply for 07: "?"
+  Captured captured;
+
+  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), testOptions(),
+                     captured.publisher());
+  ASSERT_TRUE(service.start());
+  ASSERT_TRUE(service.requestDtcs(DtcKind::Pending));
+  ASSERT_TRUE(waitUntil([&captured] { return !captured.dtcResults().isEmpty(); }, kWaitMs));
+  service.stop();
+  adapter.stop();
+
+  const QVariantMap result = captured.dtcResults().first();
+  EXPECT_EQ(result.value(QStringLiteral("kind")).toString(), QStringLiteral("pending"));
+  EXPECT_FALSE(result.value(QStringLiteral("reason")).toString().isEmpty());
+}
+
+TEST(ObdServiceDtcTest, ARequestAfterStopIsRefused) {
+  PseudoTerminal terminal;
+  ASSERT_TRUE(terminal.valid());
+  FakeAdapter adapter(terminal.masterFd(), carAdapterReplies());
+  Captured captured;
+
+  ObdService service(std::make_unique<UARTTransport>(terminal.slavePath()), testOptions(),
+                     captured.publisher());
+  ASSERT_TRUE(service.start());
+  service.stop();
+  adapter.stop();
+
+  EXPECT_FALSE(service.requestDtcs(DtcKind::Stored));
 }
 
 TEST(ObdServiceConfigTest, DisabledByDefault) {

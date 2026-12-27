@@ -22,6 +22,8 @@
 #include <QList>
 #include <QString>
 
+#include "ObdDtc.h"
+
 class Elm327Link;
 
 // The mode 01 PIDs the first OBD spike reads (ADR-0007, "Scope of the first spike").
@@ -106,6 +108,13 @@ class ObdPidReader {
    * @brief Requests one PID and decodes the reply
    */
   ObdPidValue read(quint8 pid);
+
+  /**
+   * @brief Reads stored (03) or pending (07) trouble codes
+   *
+   * NO DATA is a successful read with no codes. A lost link is reported with linkLost set.
+   */
+  ObdDtcResult readDtcs(DtcKind kind);
 
  private:
   Elm327Link& m_link;
