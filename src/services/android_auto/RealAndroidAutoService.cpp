@@ -19,6 +19,7 @@
 
 #include "AasdkErrorClassification.h"
 #include "RealAndroidAutoService.h"
+#include "TouchGeometry.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -1716,12 +1717,14 @@ class AAControlEventHandler final
     // space for touchscreen input. Do not use the decoder's negotiated stream
     // size here: the decoder may receive 1280x720 while rendering/scaling to
     // the physical UI surface, and those are separate implementation details.
-    appendInputSourceFeature(response, m_service->m_inputChannel,
-                             m_service->m_resolution);
+    // The touch space must match the video stream, not the (possibly
+    // rotated) panel. sendTouchInput() converts from the UI's space.
+    const QSize touchSpace = negotiatedVideoResolution();
+    appendInputSourceFeature(response, m_service->m_inputChannel, touchSpace);
     aaLogInfo("control",
               QString("Advertising AA touchscreen geometry: %1x%2 type=CAPACITIVE")
-                  .arg(m_service->m_resolution.width())
-                  .arg(m_service->m_resolution.height()));
+                  .arg(touchSpace.width())
+                  .arg(touchSpace.height()));
     appendSensorSourceFeature(response, m_service->m_sensorChannel);
     appendBluetoothFeature(response, m_service->m_bluetoothChannel);
     appendWifiProjectionFeature(response, m_service->m_wifiProjectionChannel,
@@ -4601,9 +4604,11 @@ bool RealAndroidAutoService::sendTouchInput(int x, int y, int action) {
     // the UI before service discovery and is also the resolution used by
     // appendVideoSinkFeature(). The decoder's output size must not influence
     // the AA input coordinate system.
-    const QSize touchResolution = m_resolution;
-    const int boundedX = qBound(0, x, qMax(0, touchResolution.width() - 1));
-    const int boundedY = qBound(0, y, qMax(0, touchResolution.height() - 1));
+    // X/y arrive scaled per axis to m_resolution; convert to stream space.
+    const QSize touchResolution = negotiatedVideoResolution();
+    const QPoint touchPoint = scaleTouchPoint({x, y}, m_resolution, touchResolution);
+    const int boundedX = touchPoint.x();
+    const int boundedY = touchPoint.y();
 
     // Map action (0=DOWN, 1=UP, 2=MOVE)
     TouchAction touchAction;
