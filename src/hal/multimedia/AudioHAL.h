@@ -64,6 +64,9 @@ class AudioHAL : public QObject {
    */
   [[nodiscard]] auto isSinkDegraded() const -> bool;
 
+  /** @brief True from startStream() to stopStream(), also while the pipeline is still starting. */
+  [[nodiscard]] auto isPlaybackRequested() const -> bool;
+
   auto startStream(const QString& streamName, int sampleRate, int channels) -> bool;
   auto stopStream(const QString& streamName) -> bool;
 
