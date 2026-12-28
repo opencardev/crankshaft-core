@@ -225,6 +225,12 @@ BluetoothHAL::BluetoothHAL(QObject* parent) : QObject(parent), d(new BluetoothHA
                               "InterfacesRemoved", this,
                               SLOT(onInterfacesRemoved(QDBusObjectPath, QStringList)));
 
+    // An empty path matches the adapter and every device.
+    d->dbusConnection.connect(BLUEZ_SERVICE, QString(), DBUS_PROPERTIES_INTERFACE,
+                              "PropertiesChanged", this,
+                              SLOT(onPropertiesChanged(QString, QVariantMap)));
+    updateDeviceList();
+
     qDebug() << "Bluetooth HAL initialized successfully";
   } else {
     qWarning() << "Bluetooth HAL initialization failed - no adapter found";
@@ -460,8 +466,15 @@ bool BluetoothHAL::connectDevice(const QString& deviceAddress) {
     return false;
   }
 
-  // Connect device
-  QDBusPendingCall pendingCall = device.asyncCall("Connect");
+  // Connect device. Naming a classic profile matters: a plain Connect may pick Bluetooth LE for a
+  // phone, which never finishes.
+  const QStringList uuids = device.property("UUIDs").toStringList();
+  const QString speaker = QStringLiteral("0000110b-0000-1000-8000-00805f9b34fb");  // A2DP sink
+  const QString phone = QStringLiteral("0000111f-0000-1000-8000-00805f9b34fb");  // Handsfree gateway
+  const QString profile =
+      uuids.contains(speaker) ? speaker : uuids.contains(phone) ? phone : QString();
+  QDBusPendingCall pendingCall = profile.isEmpty() ? device.asyncCall("Connect")
+                                                   : device.asyncCall("ConnectProfile", profile);
   QDBusPendingCallWatcher* watcher = new QDBusPendingCallWatcher(pendingCall, this);
 
   connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, deviceAddress, watcher]() {
@@ -565,6 +578,17 @@ QString BluetoothHAL::findDevicePath(const QString& deviceAddress) const {
   QString cleanAddress = deviceAddress;
   cleanAddress.replace(":", "_");
   return d->adapterPath + "/dev_" + cleanAddress;
+}
+
+void BluetoothHAL::onPropertiesChanged(const QString& interface, const QVariantMap& changed) {
+  if (interface == BLUEZ_ADAPTER_INTERFACE && changed.contains("Powered")) {
+    emit enabledChanged(changed.value("Powered").toBool());
+  } else if (interface == BLUEZ_DEVICE_INTERFACE &&
+             (changed.contains("Connected") || changed.contains("Paired") ||
+              changed.contains("Name") || changed.contains("UUIDs"))) {
+    // Signal strength changes many times per second in a scan, so it is not a reason to update.
+    updateDeviceList();
+  }
 }
 
 void BluetoothHAL::onInterfacesAdded(const QDBusObjectPath& objectPath,
