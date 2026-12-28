@@ -295,9 +295,9 @@ bool AudioHAL::setOutputDevice(const QString& sinkName) {
   // created later, when playback starts, so a missing device is caught by the
   // router's listing check, not here.
   auto replaceSink = [this](const char* factoryName, const QString& device) -> bool {
-    // Timeout 0 reads the current state without waiting on a transition in progress.
-    GstState previous = GST_STATE_NULL;
-    gst_element_get_state(d->pipeline, &previous, nullptr, 0);
+    // Read the requested state, not the current one. A pipeline still on its way to PLAYING
+    // is only PAUSED now, and restoring that would leave it silent for good.
+    const GstState previous = GST_STATE_TARGET(d->pipeline);
     gst_element_set_state(d->pipeline, GST_STATE_NULL);
 
     if (d->sink) {
@@ -365,6 +365,10 @@ QString AudioHAL::outputDevice() const {
 
 bool AudioHAL::isSinkDegraded() const {
   return d->sinkDegraded;
+}
+
+bool AudioHAL::isPlaybackRequested() const {
+  return d->pipeline && GST_STATE_TARGET(d->pipeline) == GST_STATE_PLAYING;
 }
 
 bool AudioHAL::startStream(const QString& streamName, int sampleRate, int channels) {

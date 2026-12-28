@@ -6,6 +6,7 @@
 
 #include <unistd.h>
 
+#include "../hal/multimedia/AudioHAL.h"
 #include "../hal/multimedia/MediaPipeline.h"
 #include "../services/audio/AudioRouter.h"
 
@@ -155,6 +156,19 @@ TEST(AudioRouterTest, BluetoothAutoSelectIsOnByDefaultAndCanBeTurnedOff) {
   EXPECT_TRUE(audioRouter.setBluetoothAutoSelect(false));
   EXPECT_FALSE(audioRouter.bluetoothAutoSelect());
   EXPECT_FALSE(audioRouter.stateSnapshot()[QStringLiteral("bluetooth_auto_select")].toBool());
+}
+
+TEST(AudioRouterTest, ChangingTheOutputBeforePlaybackSettlesKeepsItPlaying) {
+  AudioHAL audio;
+  ASSERT_TRUE(audio.startStream(QString(), 48000, 2));
+  ASSERT_TRUE(audio.isPlaybackRequested());
+
+  // A speaker that reconnects changes the output twice, before any sound has played. The names
+  // do not exist, so each change ends on the default output, which must also keep playing.
+  audio.setOutputDevice(QStringLiteral("missing-speaker"));
+  EXPECT_TRUE(audio.isPlaybackRequested());
+  audio.setOutputDevice(QStringLiteral("another-missing-speaker"));
+  EXPECT_TRUE(audio.isPlaybackRequested());
 }
 
 TEST(AudioRouterTest, OutOfRangeLevelsAreRejected) {
