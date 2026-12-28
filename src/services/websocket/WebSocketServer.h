@@ -385,6 +385,10 @@ class WebSocketServer : public QObject {
   /// Forward pairing, connection and disconnection outcomes from the Bluetooth manager to clients.
   /// Connects once per manager: calling it again for the same manager does nothing.
   void connectBluetoothPairingSignals(BluetoothManager* manager);
+  /// The Bluetooth manager, started and connected to this server if needed. Null if unavailable.
+  BluetoothManager* startedBluetoothManager();
+  /// Broadcast whether Bluetooth is on, and every known device
+  void broadcastBluetoothState();
   /// Handle bluetooth/pairing/respond: the user's answer to a pairing prompt
   void handlePairingResponse(BluetoothManager* manager, const QVariantMap& payload);
   /// Broadcast the outcome of a pairing: the name is shown, or the error when it failed

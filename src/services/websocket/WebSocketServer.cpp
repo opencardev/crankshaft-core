@@ -481,6 +481,12 @@ void WebSocketServer::handleSubscribe(QWebSocket* client, const QString& topic) 
       sendAudioStateTo(client);
     }
 
+    // Send the current Bluetooth state, so a new client does not show Bluetooth as disabled
+    if (topic.startsWith(QStringLiteral("bluetooth/")) && m_serviceManager &&
+        startedBluetoothManager()) {
+      broadcastBluetoothState();
+    }
+
     // Send current Android Auto state when subscribing to android-auto topics
     if (topic.startsWith("android-auto") && m_serviceManager) {
       AndroidAutoService* aaService = m_serviceManager->getAndroidAutoService();
@@ -753,18 +759,7 @@ void WebSocketServer::handlePublish(const QString& topic, const QVariantMap& pay
   }
 
   if (topic.startsWith(QStringLiteral("bluetooth/")) && m_serviceManager) {
-    BluetoothManager* bluetoothManager = m_serviceManager->getBluetoothManager();
-    if (!bluetoothManager) {
-      const bool started = m_serviceManager->startService(QStringLiteral("Bluetooth"));
-      if (started) {
-        bluetoothManager = m_serviceManager->getBluetoothManager();
-      }
-    }
-
-    if (bluetoothManager && bluetoothManager != m_pairingSignalsManager) {
-      connectBluetoothPairingSignals(bluetoothManager);
-    }
-
+    BluetoothManager* bluetoothManager = startedBluetoothManager();
     if (!bluetoothManager) {
       broadcastEvent(QStringLiteral("bluetooth/error"),
                      QVariantMap{{QStringLiteral("error"),
@@ -1023,6 +1018,22 @@ void WebSocketServer::handleAudioPublish(const QString& topic, const QVariantMap
   broadcastEvent(QStringLiteral("audio/state"), router->stateSnapshot());
 }
 
+BluetoothManager* WebSocketServer::startedBluetoothManager() {
+  if (!m_serviceManager->getBluetoothManager()) {
+    m_serviceManager->startService(QStringLiteral("Bluetooth"));
+  }
+  BluetoothManager* manager = m_serviceManager->getBluetoothManager();
+  connectBluetoothPairingSignals(manager);
+  return manager;
+}
+
+void WebSocketServer::broadcastBluetoothState() {
+  broadcastEvent(QStringLiteral("bluetooth/state"),
+                 QVariantMap{{QStringLiteral("enabled"), m_pairingSignalsManager->isEnabled()},
+                             {QStringLiteral("devices"),
+                              bluetoothDeviceList(*m_pairingSignalsManager)}});
+}
+
 void WebSocketServer::connectBluetoothPairingSignals(BluetoothManager* manager) {
   // Connect once per manager. A restarted service calls this again, and connecting twice
   // would send every result twice.
@@ -1030,6 +1041,11 @@ void WebSocketServer::connectBluetoothPairingSignals(BluetoothManager* manager) 
     return;
   }
   m_pairingSignalsManager = manager;
+
+  connect(manager, &BluetoothManager::enabledChanged, this,
+          &WebSocketServer::broadcastBluetoothState);
+  connect(manager, &BluetoothManager::devicesDiscovered, this,
+          &WebSocketServer::broadcastBluetoothState);
 
   connect(manager, &BluetoothManager::connectionFailed, this,
           [this](const QString& address, const QString& error) {

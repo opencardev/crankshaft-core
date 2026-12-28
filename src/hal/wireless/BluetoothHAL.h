@@ -114,6 +114,7 @@ class BluetoothHAL : public QObject {
 
  private slots:
   void updateDeviceList();
+  void onPropertiesChanged(const QString& interface, const QVariantMap& changed);
   void onInterfacesAdded(const QDBusObjectPath& objectPath,
                          const QMap<QString, QVariantMap>& interfaces);
   void onInterfacesRemoved(const QDBusObjectPath& objectPath, const QStringList& interfaces);
