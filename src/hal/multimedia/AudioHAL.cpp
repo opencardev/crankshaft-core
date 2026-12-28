@@ -19,6 +19,8 @@
 
 #include "AudioHAL.h"
 
+#include <QScopeGuard>
+
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
@@ -32,7 +34,20 @@ constexpr int kMixRate = 48000;
 
 // A live source with no data is waited on for at most this long, so one idle
 // channel (for example guidance between prompts) does not stall the others.
-constexpr guint64 kMixerLatencyNs = 40ULL * 1000 * 1000;
+// 100 ms (was 40), as the phone sends 43 ms blocks up to 70 ms apart.
+constexpr guint64 kMixerLatencyNs = 100ULL * 1000 * 1000;
+
+// Bluetooth headphones add about 190 ms of delay. The output must hold more
+// than that (the default is 200 ms, half of which is usable), or all audio arrives too late
+// and the sound server discards it without an error.
+constexpr gint64 kSinkBufferTimeUs = 400LL * 1000;
+
+// Applies to every output, including the one autoaudiosink picks by itself.
+void configureOutput(GstBin*, GstBin*, GstElement* element, gpointer) {
+  if (g_object_class_find_property(G_OBJECT_GET_CLASS(element), "buffer-time")) {
+    g_object_set(G_OBJECT(element), "buffer-time", kSinkBufferTimeUs, nullptr);
+  }
+}
 
 }  // namespace
 
@@ -119,6 +134,7 @@ bool AudioHAL::initializePipeline() {
     return false;
   }
 
+  g_signal_connect(d->pipeline, "deep-element-added", G_CALLBACK(configureOutput), nullptr);
   gst_bin_add_many(GST_BIN(d->pipeline), d->mixer, d->volume, d->sink, nullptr);
 
   if (!gst_element_link_many(d->mixer, d->volume, d->sink, nullptr)) {
@@ -182,6 +198,13 @@ bool AudioHAL::addSource(const QString& name, int sampleRate) {
     return false;
   }
 
+  // The core starts the pipeline before adding sources, and sources added while
+  // it is starting stay silent until it restarts. Stop it here, and restart it on return.
+  const GstState previous = GST_STATE_TARGET(d->pipeline);
+  gst_element_set_state(d->pipeline, GST_STATE_NULL);
+  const auto restart =
+      qScopeGuard([this, previous] { gst_element_set_state(d->pipeline, previous); });
+
   // Input is stereo S16LE at the source's own rate. Pushes are live and carry
   // no timestamps, so the appsrc stamps them on the pipeline clock.
   GstCaps* inputCaps =
@@ -194,7 +217,10 @@ bool AudioHAL::addSource(const QString& name, int sampleRate) {
                           G_TYPE_INT, 2, nullptr);
 
   g_object_set(G_OBJECT(appsrc), "caps", inputCaps, "format", GST_FORMAT_TIME, "is-live", TRUE,
-               "do-timestamp", TRUE, nullptr);
+               "do-timestamp", TRUE,
+               // Without these the source reports a maximum latency of zero, the
+               // pipeline cannot agree on a latency, and audio is dropped as late.
+               "min-latency", G_GINT64_CONSTANT(0), "max-latency", G_GINT64_CONSTANT(-1), nullptr);
   g_object_set(G_OBJECT(filter), "caps", mixCaps, nullptr);
   gst_caps_unref(inputCaps);
   gst_caps_unref(mixCaps);
@@ -225,11 +251,6 @@ bool AudioHAL::addSource(const QString& name, int sampleRate) {
     return false;
   }
   gst_object_unref(mixerPad);
-
-  // If the pipeline is already playing, the new elements must follow it.
-  for (GstElement* element : {appsrc, convert, resample, filter}) {
-    gst_element_sync_state_with_parent(element);
-  }
 
   d->sources.insert(name, appsrc);
   qDebug() << "Audio source added:" << name << sampleRate << "Hz";
